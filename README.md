@@ -51,6 +51,16 @@ npm run check
 npm run build   # writes music-controls.js
 ```
 
+## WASM version
+
+`wasm/` holds the same plugin in Rust, built as a Sunbird WASM component. It needs `ui.add-user-panel`, which Sunbird doesn't have yet (it's proposed in the `wasm-user-panel` pull request), so the TypeScript version above is the one to install until that lands. Its settings use the same keys, so switching over keeps them.
+
+Building it needs the nightly in `wasm/rust-toolchain.toml`, binaryen's `wasm-opt`, and Sunbird's `plugin-pack`:
+
+```
+plugin-pack wasm/music-controls --out .   # writes music-controls.wasm
+```
+
 ## License
 
 GPL-3.0-or-later, like Equicord's original.
