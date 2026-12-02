@@ -1,105 +1,72 @@
-// Spotify's player API, reached with the access token of the Spotify account connected to
-// Discord, the way Discord's own Spotify integration reaches it. Controls need Premium.
+// Music controls and synced lyrics above your account, for the source picked in the settings:
+// Spotify (through the account connected to Discord) or a Jellyfin server.
 
-const API = "https://api.spotify.com/v1/me/player";
+import { jellyfin } from "./jellyfin";
+import { isObject, ProviderError, RateLimited, type Player, type Provider, type Repeat, type Track } from "./player";
+import { spotify } from "./spotify";
+
 const LYRICS = "https://lrclib.net/api";
 const POLL_MS = 5_000;
 const TICK_MS = 1_000;
-// How long to wait before asking again when Spotify isn't connected or refuses.
+// How long to wait before asking again when the source isn't set up or refuses.
 const BACKOFF_MS = 5 * 60_000;
 const LYRICS_KEPT = 20;
 // How long to wait before asking LRCLIB again for a song it failed to answer for.
 const LYRICS_RETRY_MS = 60_000;
-// How long every request to a service waits after it answers 429. Phoenix's fetch doesn't
-// expose Retry-After, so these are conservative guesses.
-const SPOTIFY_PAUSE_MS = 30_000;
+// How long every request to LRCLIB waits after it answers 429. Phoenix's fetch doesn't expose
+// Retry-After, so this is a conservative guess.
 const LRCLIB_PAUSE_MS = 60_000;
 // The panels draw on desktop only; on phones nothing is polled or looked up.
 const DRAWS = phoenix.platform === "windows" || phoenix.platform === "linux" || phoenix.platform === "macos";
-
-type Repeat = "off" | "context" | "track";
-
-interface Track {
-  id: string | null;
-  name: string;
-  duration_ms: number;
-  artists: { name: string }[];
-  album?: { name: string };
-}
-
-interface Player {
-  is_playing: boolean;
-  progress_ms: number | null;
-  shuffle_state: boolean;
-  repeat_state: Repeat;
-  item: Track | null;
-}
 
 interface Line {
   time: number;
   text: string;
 }
 
-// Guards for what Spotify, Discord and LRCLIB send, read as unknown.
-
-type Fields = Record<string, unknown>;
-
-const isObject = (value: unknown): value is Fields =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
-const isName = (value: unknown): value is { name: string } => isObject(value) && typeof value.name === "string";
-const REPEATS: readonly unknown[] = ["off", "context", "track"] satisfies Repeat[];
-
-// Null for no item or one that isn't a track (an episode); a track that doesn't read throws.
-function readTrack(value: unknown): Track | null {
-  if (value === null || value === undefined) return null;
-  if (!isObject(value)) throw new Error("Spotify sent an item that isn't an object");
-  if (value.type !== "track") return null;
-  const { id, name, duration_ms, artists, album } = value;
-  if (
-    (id !== null && typeof id !== "string") ||
-    typeof name !== "string" ||
-    typeof duration_ms !== "number" ||
-    !Array.isArray(artists) ||
-    !artists.every(isName) ||
-    (album !== undefined && !isName(album))
-  ) {
-    throw new Error("Spotify sent a track this plugin can't read");
-  }
-  return { id, name, duration_ms, artists, album: album === undefined ? undefined : { name: album.name } };
-}
-
-function readPlayer(value: unknown): Player {
-  if (!isObject(value)) throw new Error("Spotify sent a player state that isn't an object");
-  const { is_playing, progress_ms, shuffle_state, repeat_state, item } = value;
-  if (
-    typeof is_playing !== "boolean" ||
-    (progress_ms !== null && typeof progress_ms !== "number") ||
-    typeof shuffle_state !== "boolean" ||
-    !REPEATS.includes(repeat_state)
-  ) {
-    throw new Error("Spotify sent a player state this plugin can't read");
-  }
-  // Episodes and ads come without a track, and show as nothing playing.
-  return {
-    is_playing,
-    progress_ms,
-    shuffle_state,
-    repeat_state: repeat_state as Repeat,
-    item: readTrack(item),
-  };
-}
-
+// The keys still say Spotify from before there were other sources, so saved choices carry over.
 const settings = phoenix.settings.define({
+  provider: {
+    type: "select",
+    title: "Music source",
+    options: [
+      { value: "spotify", label: "Spotify (connected to Discord)" },
+      { value: "jellyfin", label: "Jellyfin" },
+    ],
+    default: "spotify",
+    onChange: () => switchSource(),
+  },
+  jellyfinServer: {
+    type: "text",
+    title: "Jellyfin server",
+    description: "Its address, like https://jellyfin.example.com",
+    default: "",
+    onChange: () => jellyfinChanged(),
+  },
+  jellyfinApiKey: {
+    type: "secret",
+    title: "Jellyfin API key",
+    description: "Made on the server under Dashboard > API Keys",
+    default: "",
+    onChange: () => jellyfinChanged(),
+  },
+  jellyfinUser: {
+    type: "text",
+    title: "Jellyfin user",
+    description: "Follow only this user's music, best on a server you share",
+    default: "",
+    onChange: () => jellyfinChanged(),
+  },
   showSpotifyControls: {
     type: "switch",
-    title: "Show Spotify controls",
+    title: "Show music controls",
     description: "The player above your account (desktop only)",
     default: true,
     onChange: () => rebuild(),
   },
   showSpotifyLyrics: {
     type: "switch",
-    title: "Show Spotify lyrics",
+    title: "Show lyrics",
     description: "The current line of the song's lyrics, next to the player",
     default: false,
     onChange: () => rebuild(),
@@ -137,7 +104,7 @@ const settings = phoenix.settings.define({
   idleTimeout: {
     type: "select",
     title: "Hide when idle",
-    description: "Hide the panels once Spotify has been paused or stopped this long",
+    description: "Hide the panels once the music has been paused or stopped this long",
     options: [
       { value: "0", label: "Never" },
       { value: "1", label: "After 1 minute" },
@@ -162,92 +129,23 @@ const settings = phoenix.settings.define({
   },
 });
 
-class SpotifyError extends Error { }
-// Spotify answered 429; every request waits out the pause.
-class RateLimited extends SpotifyError { }
+const jellyfinSource = jellyfin(() => ({
+  server: settings.jellyfinServer,
+  apiKey: settings.jellyfinApiKey,
+  user: settings.jellyfinUser,
+}));
 
-// Spotify access.
-
-let token: string | undefined;
-// The Discord account `token` came from, so a switch to another account fetches its own.
-let tokenFor: string | undefined;
-let spotifyPausedUntil = 0;
-
-async function freshToken(account: string | undefined): Promise<string> {
-  const connections = await phoenix.discord.get("/users/@me/connections");
-  if (!connections.ok) {
-    throw new SpotifyError(`Discord didn't list your connections (HTTP ${connections.status}).`);
-  }
-  const listed = connections.json<unknown>();
-  const spotify = (Array.isArray(listed) ? listed : []).find(
-    (c): c is { type: string; id: string } => isObject(c) && c.type === "spotify" && typeof c.id === "string",
-  );
-  if (!spotify) throw new SpotifyError("Connect Spotify in User Settings > Connections first.");
-  const path = `/users/@me/connections/spotify/${encodeURIComponent(spotify.id)}/access-token`;
-  const res = await phoenix.discord.get(path);
-  const body = res.ok ? res.json<unknown>() : undefined;
-  const fresh = isObject(body) && typeof body.access_token === "string" ? body.access_token : undefined;
-  if (!fresh) throw new SpotifyError(`Discord didn't hand out a Spotify token (HTTP ${res.status}).`);
-  token = fresh;
-  tokenFor = account;
-  return fresh;
-}
-
-async function request(method: string, route: string, retry = true): Promise<Phoenix.FetchResponse> {
-  if (Date.now() < spotifyPausedUntil) {
-    throw new RateLimited("Spotify is rate limiting, try again in a moment.");
-  }
-  const account = (await phoenix.discord.me())?.id;
-  if (tokenFor !== account) token = undefined;
-  const bearer = token ?? (await freshToken(account));
-  const res = await phoenix.fetch(API + route, {
-    method,
-    headers: { authorization: `Bearer ${bearer}` },
-    // Spotify answers 411 to a PUT or POST without a body.
-    body: method === "GET" ? undefined : {},
-  });
-  if (res.status === 429) spotifyPausedUntil = Date.now() + SPOTIFY_PAUSE_MS;
-  if (res.status === 401 && retry) {
-    token = undefined;
-    return request(method, route, false);
-  }
-  return res;
-}
-
-function failure(res: Phoenix.FetchResponse): SpotifyError {
-  if (res.status === 403) return new SpotifyError("Spotify only allows this with Premium.");
-  if (res.status === 404) return new SpotifyError("Nothing is playing. Start Spotify on a device first.");
-  if (res.status === 429) return new RateLimited("Spotify is rate limiting, try again in a moment.");
-  let detail = "";
-  try {
-    const body = res.json<unknown>();
-    const error = isObject(body) ? body.error : undefined;
-    if (isObject(error) && typeof error.message === "string") detail = error.message;
-  } catch {
-    // Not JSON, the status says enough.
-  }
-  return new SpotifyError(`Spotify said ${res.status}${detail ? `: ${detail}` : ""}.`);
-}
-
-async function control(method: "PUT" | "POST", route: string) {
-  const res = await request(method, route);
-  if (!res.ok) throw failure(res);
-}
-
-async function fetchPlayer(): Promise<Player | null> {
-  const res = await request("GET", "");
-  if (res.status === 204) return null;
-  if (!res.ok) throw failure(res);
-  return readPlayer(res.json<unknown>());
+function provider(): Provider {
+  return settings.provider === "jellyfin" ? jellyfinSource : spotify;
 }
 
 function message(err: unknown): string {
-  if (err instanceof SpotifyError) return err.message;
+  if (err instanceof ProviderError) return err.message;
   phoenix.log.error("music-controls:", err);
-  return "Something went wrong talking to Spotify, see the log.";
+  return `Something went wrong talking to ${provider().name}, see the log.`;
 }
 
-// What Spotify last said, and when, so the position can run on between checks.
+// What the source last said, and when, so the position can run on between checks.
 
 let state: Player | null = null;
 let fetchedAt = 0;
@@ -280,7 +178,7 @@ async function refresh(): Promise<boolean> {
   const mine = ++refreshes;
   let next: Player | null;
   try {
-    next = await fetchPlayer();
+    next = await provider().fetchPlayer();
   } catch (err) {
     if (mine !== refreshes) return false;
     throw err;
@@ -296,17 +194,15 @@ async function refresh(): Promise<boolean> {
 }
 
 const actions = {
-  toggle: () => control("PUT", state?.is_playing ? "/pause" : "/play"),
-  next: () => control("POST", "/next"),
+  toggle: () => (state?.is_playing ? provider().pause() : provider().play()),
+  next: () => provider().next(),
   previous: () =>
-    settings.previousButtonRestartsTrack && position() > 3000
-      ? control("PUT", "/seek?position_ms=0")
-      : control("POST", "/previous"),
-  shuffle: () => control("PUT", `/shuffle?state=${!state?.shuffle_state}`),
+    settings.previousButtonRestartsTrack && position() > 3000 ? provider().restart() : provider().previous(),
+  shuffle: () => provider().setShuffle(!state?.shuffle_state),
   repeat: () => {
     const order: Repeat[] = ["off", "context", "track"];
     const now = order.indexOf(state?.repeat_state ?? "off");
-    return control("PUT", `/repeat?state=${order[(now + 1) % order.length]}`);
+    return provider().setRepeat(order[(now + 1) % order.length]!);
   },
 };
 
@@ -389,7 +285,7 @@ async function fetchLyrics(track: Track): Promise<Line[] | null> {
   const seconds = track.duration_ms / 1000;
   let record: LrcRecord | null = null;
   // An exact match on title, artist, album and length first, then a search, which finds
-  // songs whose album or length differ a little from Spotify's.
+  // songs whose album or length differ a little from the source's.
   const exact = await lrclib(
     `/get?${query({
       artist_name: artist,
@@ -494,7 +390,7 @@ function press(run: () => Promise<void>) {
     void (async () => {
       try {
         await run();
-        // Spotify reports the new state a moment after it acts.
+        // Sources report the new state a moment after they act.
         await phoenix.sleep(400);
         await refresh();
       } catch (err) {
@@ -549,23 +445,36 @@ function playerContent(): Phoenix.UserPanel | null {
       start: clock(at),
       end: clock(track.duration_ms),
     },
-    buttons: [
-      { label: "Shuffle", icon: ICONS.shuffle, active: state.shuffle_state, onPress: press(actions.shuffle) },
-      { label: "Previous", icon: ICONS.previous, onPress: press(actions.previous) },
-      {
-        label: state.is_playing ? "Pause" : "Play",
-        icon: state.is_playing ? ICONS.pause : ICONS.play,
-        onPress: press(actions.toggle),
-      },
-      { label: "Next", icon: ICONS.next, onPress: press(actions.next) },
-      {
-        label: "Repeat",
-        icon: state.repeat_state === "track" ? ICONS.repeatOne : ICONS.repeat,
-        active: state.repeat_state !== "off",
-        onPress: press(actions.repeat),
-      },
-    ],
+    buttons: buttons(state),
   };
+}
+
+// Only what the source can do: none for a player it can't control, and no shuffle or repeat
+// where it can't change them.
+function buttons(now: Player): Phoenix.UserPanelButton[] {
+  if (!now.controllable) return [];
+  const shown: Phoenix.UserPanelButton[] = [];
+  if (now.shuffle_state !== null) {
+    shown.push({ label: "Shuffle", icon: ICONS.shuffle, active: now.shuffle_state, onPress: press(actions.shuffle) });
+  }
+  shown.push(
+    { label: "Previous", icon: ICONS.previous, onPress: press(actions.previous) },
+    {
+      label: now.is_playing ? "Pause" : "Play",
+      icon: now.is_playing ? ICONS.pause : ICONS.play,
+      onPress: press(actions.toggle),
+    },
+    { label: "Next", icon: ICONS.next, onPress: press(actions.next) },
+  );
+  if (now.repeat_state !== null) {
+    shown.push({
+      label: "Repeat",
+      icon: now.repeat_state === "track" ? ICONS.repeatOne : ICONS.repeat,
+      active: now.repeat_state !== "off",
+      onPress: press(actions.repeat),
+    });
+  }
+  return shown;
 }
 
 // About what fits across the panel at the sidebar's usual width.
@@ -626,7 +535,7 @@ function rebuild() {
   void loadLyrics().then(draw);
 }
 
-// One loop: asks Spotify every few seconds, and moves the progress and the lyric line on
+// One loop: asks the source every few seconds, and moves the progress and the lyric line on
 // every second in between.
 
 let running = true;
@@ -634,14 +543,33 @@ phoenix.onUnload(() => {
   running = false;
 });
 
+let nextCheck = 0;
+// What the last backoff was for, so a lasting problem is reported once.
+let reported: string | undefined;
+
+// After the source or its settings change: drops what the old one said, and any answer still
+// on its way from it, and asks the new one on the next tick instead of after a backoff.
+function switchSource(wait = 0) {
+  refreshes++;
+  state = null;
+  idleSince = null;
+  nextCheck = Date.now() + wait;
+  reported = undefined;
+  draw();
+}
+
+// Text settings change with every key typed, so Jellyfin is asked once typing stops.
+const TYPING_MS = 2_000;
+
+function jellyfinChanged() {
+  if (settings.provider === "jellyfin") switchSource(TYPING_MS);
+}
+
 async function watch() {
   if (!DRAWS) {
     phoenix.log.info("music-controls: the player only draws on desktop");
     return;
   }
-  let nextCheck = 0;
-  // What the last backoff was for, so a lasting problem is reported once.
-  let reported: string | undefined;
   while (running) {
     if (settings.showSpotifyControls || settings.showSpotifyLyrics) {
       if (Date.now() >= nextCheck) {
@@ -652,12 +580,12 @@ async function watch() {
           state = null;
           noteActivity();
           draw();
-          // Rate limited: wait out the shared pause, quietly. Spotify not connected or
+          // Rate limited: wait out the shared pause, quietly. The source not set up or
           // refusing: say why, and ask again much later. Anything else, like Discord not
           // having a session yet right after start, is retried soon.
           if (err instanceof RateLimited) {
-            nextCheck = Math.max(nextCheck, spotifyPausedUntil);
-          } else if (err instanceof SpotifyError) {
+            nextCheck = Math.max(nextCheck, err.until);
+          } else if (err instanceof ProviderError) {
             nextCheck = Date.now() + BACKOFF_MS;
             if (err.message !== reported) {
               reported = err.message;

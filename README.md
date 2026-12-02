@@ -1,9 +1,9 @@
 # music-controls
 
-A [Sunbird](https://github.com/sunbird-tools/sunbird) plugin that puts Spotify controls and synced lyrics above your account at the bottom of the channel list. Ported from Equicord's MusicControls.
+A [Sunbird](https://github.com/sunbird-tools/sunbird) plugin that puts music controls and synced lyrics above your account at the bottom of the channel list, for Spotify or your own Jellyfin server. Ported from Equicord's MusicControls.
 
 - the song, artists and album, with a seek bar and the elapsed and total time
-- shuffle, previous, play/pause, next and repeat (shuffle and repeat light up when they're on)
+- shuffle, previous, play/pause, next and repeat (shuffle and repeat light up when they're on, and only show up when the player can change them)
 - synced lyrics from [LRCLIB](https://lrclib.net), the current line over the next one, above or below the player
 - hides itself after you've been paused for a while (you pick how long)
 - follows your Discord theme
@@ -29,16 +29,18 @@ In Discord go to Settings → Sunbird, choose to install a plugin from a URL and
 https://raw.githubusercontent.com/verstummter/music-controls/main/music-controls.js
 ```
 
-Connect Spotify under User Settings → Connections first. Spotify only lets Premium accounts use the playback controls.
+**Spotify:** connect it under User Settings → Connections first. Spotify only lets Premium accounts use the playback controls.
+
+**Jellyfin:** pick Jellyfin as the music source in the plugin's settings, then fill in your server's address and an API key (Dashboard → API Keys on the server). The key can see everyone's sessions, so on a server you share, set your user name too and it'll only follow your music. It follows whichever of your players is playing music, and controls it if that player allows remote control.
 
 ## Settings
 
-Show Spotify controls, show lyrics, lyrics position, music note when a song has no lyrics, lyric delay, previous restarts the song, hide when idle, and purge the lyrics cache.
+Music source (Spotify or Jellyfin), Jellyfin server, API key and user, show music controls, show lyrics, lyrics position, music note when a song has no lyrics, lyric delay, previous restarts the song, hide when idle, and purge the lyrics cache.
 
 ## Permissions
 
-- `discord`: two read-only requests, your connections (to find the Spotify account) and its access token, the same ones Discord's own Spotify integration makes
-- `http`: Spotify's player API, and LRCLIB for lyrics. LRCLIB only gets the song's title, artist, album and length.
+- `discord` (Spotify only): two read-only requests, your connections (to find the Spotify account) and its access token, the same ones Discord's own Spotify integration makes
+- `http`: Spotify's player API or your Jellyfin server, and LRCLIB for lyrics. LRCLIB only gets the song's title, artist, album and length.
 
 ## Building
 

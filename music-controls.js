@@ -1,25 +1,138 @@
-// @description Spotify controls and lyrics above your account, like MusicControls
-// @version 0.1.0
+// @description Spotify or Jellyfin controls and lyrics above your account, like MusicControls
+// @version 0.2.0
 // @author verstummter
 // @min-sunbird 2026.11.29.2238
 // @permissions discord http
 "use strict";
 (() => {
-  // src/index.ts
-  var API = "https://api.spotify.com/v1/me/player";
-  var LYRICS = "https://lrclib.net/api";
-  var POLL_MS = 5e3;
-  var TICK_MS = 1e3;
-  var BACKOFF_MS = 5 * 6e4;
-  var LYRICS_KEPT = 20;
-  var LYRICS_RETRY_MS = 6e4;
-  var SPOTIFY_PAUSE_MS = 3e4;
-  var LRCLIB_PAUSE_MS = 6e4;
-  var DRAWS = phoenix.platform === "windows" || phoenix.platform === "linux" || phoenix.platform === "macos";
+  // src/player.ts
+  var ProviderError = class extends Error {
+  };
+  var RateLimited = class extends ProviderError {
+    constructor(message2, until) {
+      super(message2);
+      this.until = until;
+    }
+  };
   var isObject = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
   var isName = (value) => isObject(value) && typeof value.name === "string";
+
+  // src/jellyfin.ts
+  var TICKS_PER_MS = 1e4;
+  var ACTIVE_WITHIN_S = 60 * 60;
+  var REPEAT_TO = { off: "RepeatNone", context: "RepeatAll", track: "RepeatOne" };
+  var REPEAT_FROM = { RepeatNone: "off", RepeatAll: "context", RepeatOne: "track" };
+  var strings = (value) => Array.isArray(value) ? value.filter((v) => typeof v === "string") : [];
+  var time = (value) => typeof value === "string" ? Date.parse(value) || 0 : 0;
+  function readTrack(item) {
+    const { Id, Name, RunTimeTicks, Artists, AlbumArtist, Album } = item;
+    if (typeof Id !== "string" || typeof Name !== "string") {
+      throw new Error("Jellyfin sent a song this plugin can't read");
+    }
+    const names = strings(Artists);
+    if (!names.length && typeof AlbumArtist === "string" && AlbumArtist) names.push(AlbumArtist);
+    return {
+      id: Id,
+      name: Name,
+      duration_ms: typeof RunTimeTicks === "number" ? RunTimeTicks / TICKS_PER_MS : 0,
+      artists: names.map((name) => ({ name })),
+      album: typeof Album === "string" && Album ? { name: Album } : void 0
+    };
+  }
+  function readPlayer(session, item) {
+    const play = isObject(session.PlayState) ? session.PlayState : {};
+    const supported = strings(session.SupportedCommands);
+    const repeat = typeof play.RepeatMode === "string" ? REPEAT_FROM[play.RepeatMode] : void 0;
+    return {
+      is_playing: play.IsPaused !== true,
+      progress_ms: typeof play.PositionTicks === "number" ? play.PositionTicks / TICKS_PER_MS : null,
+      shuffle_state: supported.includes("SetShuffleQueue") ? play.PlaybackOrder === "Shuffle" : null,
+      repeat_state: supported.includes("SetRepeatMode") ? repeat ?? "off" : null,
+      controllable: session.SupportsRemoteControl === true,
+      item: readTrack(item)
+    };
+  }
+  function atQueueEnd(session) {
+    const play = isObject(session.PlayState) ? session.PlayState : {};
+    if (play.RepeatMode !== void 0 && play.RepeatMode !== "RepeatNone") return false;
+    const queue = Array.isArray(session.NowPlayingQueue) ? session.NowPlayingQueue : [];
+    const last = queue.at(-1);
+    const playing = isObject(session.NowPlayingItem) ? session.NowPlayingItem.Id : void 0;
+    return isObject(last) && typeof playing === "string" && last.Id === playing;
+  }
+  function jellyfin(config) {
+    let sessionId;
+    async function request2(method, route, body) {
+      const { server, apiKey } = config();
+      const base = server.trim().replace(/\/+$/, "");
+      if (!base || !apiKey.trim()) {
+        throw new ProviderError("Set your Jellyfin server and API key in the plugin's settings.");
+      }
+      if (!/^https?:\/\//i.test(base)) {
+        throw new ProviderError("The Jellyfin server address should start with http:// or https://.");
+      }
+      let res;
+      try {
+        res = await phoenix.fetch(base + route, {
+          method,
+          headers: { authorization: `MediaBrowser Token="${apiKey.trim()}"` },
+          body
+        });
+      } catch (err) {
+        phoenix.log.warn("music-controls: jellyfin:", err);
+        throw new ProviderError(`Couldn't reach Jellyfin at ${base}.`);
+      }
+      if (res.status === 401 || res.status === 403) throw new ProviderError("Jellyfin didn't accept the API key.");
+      return res;
+    }
+    async function command(route, body) {
+      if (!sessionId) throw new ProviderError("Nothing is playing on Jellyfin.");
+      const res = await request2("POST", `/Sessions/${encodeURIComponent(sessionId)}${route}`, body);
+      if (res.status === 404) throw new ProviderError("That Jellyfin player has gone away.");
+      if (!res.ok) throw new ProviderError(`Jellyfin said ${res.status}.`);
+    }
+    const playstate = (name, query2 = "") => command(`/Playing/${name}${query2}`);
+    const general = (Name, Arguments) => command("/Command", { Name, Arguments });
+    async function findSession() {
+      const res = await request2("GET", `/Sessions?activeWithinSeconds=${ACTIVE_WITHIN_S}`);
+      if (!res.ok) throw new Error(`Jellyfin said ${res.status}`);
+      const listed = res.json();
+      if (!Array.isArray(listed)) throw new Error("Jellyfin sent sessions that aren't a list");
+      const user = config().user.trim().toLowerCase();
+      const music = listed.filter(isObject).filter(
+        (s) => typeof s.Id === "string" && isObject(s.NowPlayingItem) && s.NowPlayingItem.Type === "Audio" && (!user || typeof s.UserName === "string" && s.UserName.toLowerCase() === user)
+      ).map((s) => ({ s, paused: isObject(s.PlayState) && s.PlayState.IsPaused === true })).sort(
+        (a, b) => Number(a.paused) - Number(b.paused) || time(b.s.LastPlaybackCheckIn) - time(a.s.LastPlaybackCheckIn)
+      );
+      const session = music[0]?.s;
+      sessionId = session ? session.Id : void 0;
+      return session;
+    }
+    return {
+      name: "Jellyfin",
+      async fetchPlayer() {
+        const session = await findSession();
+        return session ? readPlayer(session, session.NowPlayingItem) : null;
+      },
+      play: () => playstate("Unpause"),
+      pause: () => playstate("Pause"),
+      async next() {
+        const session = await findSession();
+        if (session && atQueueEnd(session)) throw new ProviderError("That's the last song in the queue.");
+        await playstate("NextTrack");
+      },
+      previous: () => playstate("PreviousTrack"),
+      restart: () => playstate("Seek", "?seekPositionTicks=0"),
+      setShuffle: (on) => general("SetShuffleQueue", { ShuffleMode: on ? "Shuffle" : "Sorted" }),
+      setRepeat: (mode) => general("SetRepeatMode", { RepeatMode: REPEAT_TO[mode] })
+    };
+  }
+
+  // src/spotify.ts
+  var API = "https://api.spotify.com/v1/me/player";
+  var PAUSE_MS = 3e4;
   var REPEATS = ["off", "context", "track"];
-  function readTrack(value) {
+  function readTrack2(value) {
     if (value === null || value === void 0) return null;
     if (!isObject(value)) throw new Error("Spotify sent an item that isn't an object");
     if (value.type !== "track") return null;
@@ -29,7 +142,7 @@
     }
     return { id, name, duration_ms, artists: artists2, album: album === void 0 ? void 0 : { name: album.name } };
   }
-  function readPlayer(value) {
+  function readPlayer2(value) {
     if (!isObject(value)) throw new Error("Spotify sent a player state that isn't an object");
     const { is_playing, progress_ms, shuffle_state, repeat_state, item } = value;
     if (typeof is_playing !== "boolean" || progress_ms !== null && typeof progress_ms !== "number" || typeof shuffle_state !== "boolean" || !REPEATS.includes(repeat_state)) {
@@ -40,20 +153,137 @@
       progress_ms,
       shuffle_state,
       repeat_state,
-      item: readTrack(item)
+      controllable: true,
+      item: readTrack2(item)
     };
   }
+  var token;
+  var tokenFor;
+  var pausedUntil = 0;
+  async function freshToken(account) {
+    const connections = await phoenix.discord.get("/users/@me/connections");
+    if (!connections.ok) {
+      throw new ProviderError(`Discord didn't list your connections (HTTP ${connections.status}).`);
+    }
+    const listed = connections.json();
+    const spotify2 = (Array.isArray(listed) ? listed : []).find(
+      (c) => isObject(c) && c.type === "spotify" && typeof c.id === "string"
+    );
+    if (!spotify2) throw new ProviderError("Connect Spotify in User Settings > Connections first.");
+    const path = `/users/@me/connections/spotify/${encodeURIComponent(spotify2.id)}/access-token`;
+    const res = await phoenix.discord.get(path);
+    const body = res.ok ? res.json() : void 0;
+    const fresh = isObject(body) && typeof body.access_token === "string" ? body.access_token : void 0;
+    if (!fresh) throw new ProviderError(`Discord didn't hand out a Spotify token (HTTP ${res.status}).`);
+    token = fresh;
+    tokenFor = account;
+    return fresh;
+  }
+  async function request(method, route, retry = true) {
+    if (Date.now() < pausedUntil) {
+      throw new RateLimited("Spotify is rate limiting, try again in a moment.", pausedUntil);
+    }
+    const account = (await phoenix.discord.me())?.id;
+    if (tokenFor !== account) token = void 0;
+    const bearer = token ?? await freshToken(account);
+    const res = await phoenix.fetch(API + route, {
+      method,
+      headers: { authorization: `Bearer ${bearer}` },
+      // Spotify answers 411 to a PUT or POST without a body.
+      body: method === "GET" ? void 0 : {}
+    });
+    if (res.status === 429) pausedUntil = Date.now() + PAUSE_MS;
+    if (res.status === 401 && retry) {
+      token = void 0;
+      return request(method, route, false);
+    }
+    return res;
+  }
+  function failure(res) {
+    if (res.status === 403) return new ProviderError("Spotify only allows this with Premium.");
+    if (res.status === 404) return new ProviderError("Nothing is playing. Start Spotify on a device first.");
+    if (res.status === 429) return new RateLimited("Spotify is rate limiting, try again in a moment.", pausedUntil);
+    let detail = "";
+    try {
+      const body = res.json();
+      const error = isObject(body) ? body.error : void 0;
+      if (isObject(error) && typeof error.message === "string") detail = error.message;
+    } catch {
+    }
+    return new ProviderError(`Spotify said ${res.status}${detail ? `: ${detail}` : ""}.`);
+  }
+  async function control(method, route) {
+    const res = await request(method, route);
+    if (!res.ok) throw failure(res);
+  }
+  var spotify = {
+    name: "Spotify",
+    async fetchPlayer() {
+      const res = await request("GET", "");
+      if (res.status === 204) return null;
+      if (!res.ok) throw failure(res);
+      return readPlayer2(res.json());
+    },
+    play: () => control("PUT", "/play"),
+    pause: () => control("PUT", "/pause"),
+    next: () => control("POST", "/next"),
+    previous: () => control("POST", "/previous"),
+    restart: () => control("PUT", "/seek?position_ms=0"),
+    setShuffle: (on) => control("PUT", `/shuffle?state=${on}`),
+    setRepeat: (mode) => control("PUT", `/repeat?state=${mode}`)
+  };
+
+  // src/index.ts
+  var LYRICS = "https://lrclib.net/api";
+  var POLL_MS = 5e3;
+  var TICK_MS = 1e3;
+  var BACKOFF_MS = 5 * 6e4;
+  var LYRICS_KEPT = 20;
+  var LYRICS_RETRY_MS = 6e4;
+  var LRCLIB_PAUSE_MS = 6e4;
+  var DRAWS = phoenix.platform === "windows" || phoenix.platform === "linux" || phoenix.platform === "macos";
   var settings = phoenix.settings.define({
+    provider: {
+      type: "select",
+      title: "Music source",
+      options: [
+        { value: "spotify", label: "Spotify (connected to Discord)" },
+        { value: "jellyfin", label: "Jellyfin" }
+      ],
+      default: "spotify",
+      onChange: () => switchSource()
+    },
+    jellyfinServer: {
+      type: "text",
+      title: "Jellyfin server",
+      description: "Its address, like https://jellyfin.example.com",
+      default: "",
+      onChange: () => jellyfinChanged()
+    },
+    jellyfinApiKey: {
+      type: "secret",
+      title: "Jellyfin API key",
+      description: "Made on the server under Dashboard > API Keys",
+      default: "",
+      onChange: () => jellyfinChanged()
+    },
+    jellyfinUser: {
+      type: "text",
+      title: "Jellyfin user",
+      description: "Follow only this user's music, best on a server you share",
+      default: "",
+      onChange: () => jellyfinChanged()
+    },
     showSpotifyControls: {
       type: "switch",
-      title: "Show Spotify controls",
+      title: "Show music controls",
       description: "The player above your account (desktop only)",
       default: true,
       onChange: () => rebuild()
     },
     showSpotifyLyrics: {
       type: "switch",
-      title: "Show Spotify lyrics",
+      title: "Show lyrics",
       description: "The current line of the song's lyrics, next to the player",
       default: false,
       onChange: () => rebuild()
@@ -91,7 +321,7 @@
     idleTimeout: {
       type: "select",
       title: "Hide when idle",
-      description: "Hide the panels once Spotify has been paused or stopped this long",
+      description: "Hide the panels once the music has been paused or stopped this long",
       options: [
         { value: "0", label: "Never" },
         { value: "1", label: "After 1 minute" },
@@ -115,79 +345,18 @@
       }
     }
   });
-  var SpotifyError = class extends Error {
-  };
-  var RateLimited = class extends SpotifyError {
-  };
-  var token;
-  var tokenFor;
-  var spotifyPausedUntil = 0;
-  async function freshToken(account) {
-    const connections = await phoenix.discord.get("/users/@me/connections");
-    if (!connections.ok) {
-      throw new SpotifyError(`Discord didn't list your connections (HTTP ${connections.status}).`);
-    }
-    const listed = connections.json();
-    const spotify = (Array.isArray(listed) ? listed : []).find(
-      (c) => isObject(c) && c.type === "spotify" && typeof c.id === "string"
-    );
-    if (!spotify) throw new SpotifyError("Connect Spotify in User Settings > Connections first.");
-    const path = `/users/@me/connections/spotify/${encodeURIComponent(spotify.id)}/access-token`;
-    const res = await phoenix.discord.get(path);
-    const body = res.ok ? res.json() : void 0;
-    const fresh = isObject(body) && typeof body.access_token === "string" ? body.access_token : void 0;
-    if (!fresh) throw new SpotifyError(`Discord didn't hand out a Spotify token (HTTP ${res.status}).`);
-    token = fresh;
-    tokenFor = account;
-    return fresh;
-  }
-  async function request(method, route, retry = true) {
-    if (Date.now() < spotifyPausedUntil) {
-      throw new RateLimited("Spotify is rate limiting, try again in a moment.");
-    }
-    const account = (await phoenix.discord.me())?.id;
-    if (tokenFor !== account) token = void 0;
-    const bearer = token ?? await freshToken(account);
-    const res = await phoenix.fetch(API + route, {
-      method,
-      headers: { authorization: `Bearer ${bearer}` },
-      // Spotify answers 411 to a PUT or POST without a body.
-      body: method === "GET" ? void 0 : {}
-    });
-    if (res.status === 429) spotifyPausedUntil = Date.now() + SPOTIFY_PAUSE_MS;
-    if (res.status === 401 && retry) {
-      token = void 0;
-      return request(method, route, false);
-    }
-    return res;
-  }
-  function failure(res) {
-    if (res.status === 403) return new SpotifyError("Spotify only allows this with Premium.");
-    if (res.status === 404) return new SpotifyError("Nothing is playing. Start Spotify on a device first.");
-    if (res.status === 429) return new RateLimited("Spotify is rate limiting, try again in a moment.");
-    let detail = "";
-    try {
-      const body = res.json();
-      const error = isObject(body) ? body.error : void 0;
-      if (isObject(error) && typeof error.message === "string") detail = error.message;
-    } catch {
-    }
-    return new SpotifyError(`Spotify said ${res.status}${detail ? `: ${detail}` : ""}.`);
-  }
-  async function control(method, route) {
-    const res = await request(method, route);
-    if (!res.ok) throw failure(res);
-  }
-  async function fetchPlayer() {
-    const res = await request("GET", "");
-    if (res.status === 204) return null;
-    if (!res.ok) throw failure(res);
-    return readPlayer(res.json());
+  var jellyfinSource = jellyfin(() => ({
+    server: settings.jellyfinServer,
+    apiKey: settings.jellyfinApiKey,
+    user: settings.jellyfinUser
+  }));
+  function provider() {
+    return settings.provider === "jellyfin" ? jellyfinSource : spotify;
   }
   function message(err) {
-    if (err instanceof SpotifyError) return err.message;
+    if (err instanceof ProviderError) return err.message;
     phoenix.log.error("music-controls:", err);
-    return "Something went wrong talking to Spotify, see the log.";
+    return `Something went wrong talking to ${provider().name}, see the log.`;
   }
   var state = null;
   var fetchedAt = 0;
@@ -210,7 +379,7 @@
     const mine = ++refreshes;
     let next;
     try {
-      next = await fetchPlayer();
+      next = await provider().fetchPlayer();
     } catch (err) {
       if (mine !== refreshes) return false;
       throw err;
@@ -224,14 +393,14 @@
     return true;
   }
   var actions = {
-    toggle: () => control("PUT", state?.is_playing ? "/pause" : "/play"),
-    next: () => control("POST", "/next"),
-    previous: () => settings.previousButtonRestartsTrack && position() > 3e3 ? control("PUT", "/seek?position_ms=0") : control("POST", "/previous"),
-    shuffle: () => control("PUT", `/shuffle?state=${!state?.shuffle_state}`),
+    toggle: () => state?.is_playing ? provider().pause() : provider().play(),
+    next: () => provider().next(),
+    previous: () => settings.previousButtonRestartsTrack && position() > 3e3 ? provider().restart() : provider().previous(),
+    shuffle: () => provider().setShuffle(!state?.shuffle_state),
     repeat: () => {
       const order = ["off", "context", "track"];
       const now = order.indexOf(state?.repeat_state ?? "off");
-      return control("PUT", `/repeat?state=${order[(now + 1) % order.length]}`);
+      return provider().setRepeat(order[(now + 1) % order.length]);
     }
   };
   function clock(ms) {
@@ -419,23 +588,33 @@
         start: clock(at),
         end: clock(track.duration_ms)
       },
-      buttons: [
-        { label: "Shuffle", icon: ICONS.shuffle, active: state.shuffle_state, onPress: press(actions.shuffle) },
-        { label: "Previous", icon: ICONS.previous, onPress: press(actions.previous) },
-        {
-          label: state.is_playing ? "Pause" : "Play",
-          icon: state.is_playing ? ICONS.pause : ICONS.play,
-          onPress: press(actions.toggle)
-        },
-        { label: "Next", icon: ICONS.next, onPress: press(actions.next) },
-        {
-          label: "Repeat",
-          icon: state.repeat_state === "track" ? ICONS.repeatOne : ICONS.repeat,
-          active: state.repeat_state !== "off",
-          onPress: press(actions.repeat)
-        }
-      ]
+      buttons: buttons(state)
     };
+  }
+  function buttons(now) {
+    if (!now.controllable) return [];
+    const shown2 = [];
+    if (now.shuffle_state !== null) {
+      shown2.push({ label: "Shuffle", icon: ICONS.shuffle, active: now.shuffle_state, onPress: press(actions.shuffle) });
+    }
+    shown2.push(
+      { label: "Previous", icon: ICONS.previous, onPress: press(actions.previous) },
+      {
+        label: now.is_playing ? "Pause" : "Play",
+        icon: now.is_playing ? ICONS.pause : ICONS.play,
+        onPress: press(actions.toggle)
+      },
+      { label: "Next", icon: ICONS.next, onPress: press(actions.next) }
+    );
+    if (now.repeat_state !== null) {
+      shown2.push({
+        label: "Repeat",
+        icon: now.repeat_state === "track" ? ICONS.repeatOne : ICONS.repeat,
+        active: now.repeat_state !== "off",
+        onPress: press(actions.repeat)
+      });
+    }
+    return shown2;
   }
   var WRAP_CHARS = 30;
   function wrap(text) {
@@ -491,13 +670,25 @@
   phoenix.onUnload(() => {
     running = false;
   });
+  var nextCheck = 0;
+  var reported;
+  function switchSource(wait = 0) {
+    refreshes++;
+    state = null;
+    idleSince = null;
+    nextCheck = Date.now() + wait;
+    reported = void 0;
+    draw();
+  }
+  var TYPING_MS = 2e3;
+  function jellyfinChanged() {
+    if (settings.provider === "jellyfin") switchSource(TYPING_MS);
+  }
   async function watch() {
     if (!DRAWS) {
       phoenix.log.info("music-controls: the player only draws on desktop");
       return;
     }
-    let nextCheck = 0;
-    let reported;
     while (running) {
       if (settings.showSpotifyControls || settings.showSpotifyLyrics) {
         if (Date.now() >= nextCheck) {
@@ -509,8 +700,8 @@
             noteActivity();
             draw();
             if (err instanceof RateLimited) {
-              nextCheck = Math.max(nextCheck, spotifyPausedUntil);
-            } else if (err instanceof SpotifyError) {
+              nextCheck = Math.max(nextCheck, err.until);
+            } else if (err instanceof ProviderError) {
               nextCheck = Date.now() + BACKOFF_MS;
               if (err.message !== reported) {
                 reported = err.message;
