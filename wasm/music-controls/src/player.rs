@@ -51,6 +51,14 @@ impl Track {
    }
 }
 
+/// What previous does.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Previous {
+   Skip,
+   /// Starts the song over, where the player can't skip back.
+   Restart,
+}
+
 #[derive(Clone)]
 pub struct Player {
    pub is_playing:   bool,
@@ -58,6 +66,8 @@ pub struct Player {
    /// `None` when the source can't change it, which hides its button.
    pub shuffle:      Option<bool>,
    pub repeat:       Option<Repeat>,
+   /// `None` when the player can do neither, which hides its button.
+   pub previous:     Option<Previous>,
    /// False when the source shows what plays but can't be controlled, which hides the buttons.
    pub controllable: bool,
    pub item:         Option<Track>,

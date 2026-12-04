@@ -8,6 +8,7 @@ use crate::{
    player::{
       Failure,
       Player,
+      Previous,
       Repeat,
       Track,
       boolean,
@@ -126,6 +127,7 @@ fn read_player(base: &str, session: &Value, item: &Value) -> Result<Player, Fail
          .iter()
          .any(|command| command == "SetRepeatMode")
          .then_some(repeat),
+      previous:     Some(Previous::Skip),
       controllable: boolean(session, "SupportsRemoteControl") == Some(true),
       item:         Some(read_track(base, item)?),
    })

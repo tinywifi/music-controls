@@ -48,6 +48,7 @@ use crate::{
    player::{
       Failure,
       Player,
+      Previous,
       Repeat,
       Track,
    },
@@ -267,15 +268,17 @@ impl Source {
    }
 
    async fn act(self, hook: Hook) -> Result<(), Failure> {
-      let (playing, shuffle, repeat) = STATE.with_borrow(|state| {
+      let (playing, shuffle, repeat, previous) = STATE.with_borrow(|state| {
          let player = state.player.as_ref();
          (
             player.is_some_and(|player| player.is_playing),
             player.and_then(|player| player.shuffle).unwrap_or(false),
             player.and_then(|player| player.repeat).unwrap_or(Repeat::Off),
+            player.and_then(|player| player.previous),
          )
       });
-      let restart = on("previousButtonRestartsTrack") && position() > 3000.0;
+      let restart = previous == Some(Previous::Restart)
+         || (on("previousButtonRestartsTrack") && position() > 3000.0);
       let config = jellyfin_config();
       match (self, hook) {
          (Self::Spotify, Hook::Toggle) if playing => spotify::pause().await,
@@ -533,8 +536,8 @@ fn button(hook: Hook, label: &str, icon: &str, active: bool) -> PanelButton {
    }
 }
 
-/// Only what the source can do: none for a player it can't control, and no shuffle or repeat
-/// where it can't change them.
+/// Only what the source can do: none for a player it can't control, and no shuffle, repeat or
+/// previous where it can't do them.
 fn buttons(player: &Player) -> Vec<PanelButton> {
    if !player.controllable {
       return Vec::new();
@@ -543,7 +546,9 @@ fn buttons(player: &Player) -> Vec<PanelButton> {
    if let Some(shuffle) = player.shuffle {
       shown.push(button(Hook::Shuffle, "Shuffle", SHUFFLE, shuffle));
    }
-   shown.push(button(Hook::Previous, "Previous", PREVIOUS, false));
+   if player.previous.is_some() {
+      shown.push(button(Hook::Previous, "Previous", PREVIOUS, false));
+   }
    shown.push(if player.is_playing {
       button(Hook::Toggle, "Pause", PAUSE, false)
    } else {

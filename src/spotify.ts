@@ -39,12 +39,19 @@ function readPlayer(value: unknown): Player {
   ) {
     throw new Error("Spotify sent a player state this plugin can't read");
   }
+  // What the playing device won't take, like Spotifast's, which can't skip back, shuffle or
+  // repeat. Spotify refuses those with "Restriction violated", so their buttons go.
+  const actions = isObject(value.actions) ? value.actions : {};
+  const disallows = isObject(actions.disallows) ? actions.disallows : {};
+  const disallowed = (action: string) => disallows[action] === true;
   // Episodes and ads come without a track, and show as nothing playing.
   return {
     is_playing,
     progress_ms,
-    shuffle_state,
-    repeat_state: repeat_state as Repeat,
+    shuffle_state: disallowed("toggling_shuffle") ? null : shuffle_state,
+    repeat_state:
+      disallowed("toggling_repeat_context") && disallowed("toggling_repeat_track") ? null : (repeat_state as Repeat),
+    previous: !disallowed("skipping_prev") ? "skip" : disallowed("seeking") ? null : "restart",
     controllable: true,
     item: readTrack(item),
   };

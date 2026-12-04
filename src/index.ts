@@ -197,7 +197,9 @@ const actions = {
   toggle: () => (state?.is_playing ? provider().pause() : provider().play()),
   next: () => provider().next(),
   previous: () =>
-    settings.previousButtonRestartsTrack && position() > 3000 ? provider().restart() : provider().previous(),
+    state?.previous === "restart" || (settings.previousButtonRestartsTrack && position() > 3000)
+      ? provider().restart()
+      : provider().previous(),
   shuffle: () => provider().setShuffle(!state?.shuffle_state),
   repeat: () => {
     const order: Repeat[] = ["off", "context", "track"];
@@ -456,16 +458,18 @@ function playerContent(): Phoenix.UserPanel | null {
   };
 }
 
-// Only what the source can do: none for a player it can't control, and no shuffle or repeat
-// where it can't change them.
+// Only what the source can do: none for a player it can't control, and no shuffle, repeat or
+// previous where it can't do them.
 function buttons(now: Player): Phoenix.UserPanelButton[] {
   if (!now.controllable) return [];
   const shown: Phoenix.UserPanelButton[] = [];
   if (now.shuffle_state !== null) {
     shown.push({ label: "Shuffle", icon: ICONS.shuffle, active: now.shuffle_state, onPress: press(actions.shuffle) });
   }
+  if (now.previous !== null) {
+    shown.push({ label: "Previous", icon: ICONS.previous, onPress: press(actions.previous) });
+  }
   shown.push(
-    { label: "Previous", icon: ICONS.previous, onPress: press(actions.previous) },
     {
       label: now.is_playing ? "Pause" : "Play",
       icon: now.is_playing ? ICONS.pause : ICONS.play,

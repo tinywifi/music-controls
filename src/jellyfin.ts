@@ -48,6 +48,7 @@ function readPlayer(session: Fields, item: Fields): Player {
     progress_ms: typeof play.PositionTicks === "number" ? play.PositionTicks / TICKS_PER_MS : null,
     shuffle_state: supported.includes("SetShuffleQueue") ? play.PlaybackOrder === "Shuffle" : null,
     repeat_state: supported.includes("SetRepeatMode") ? (repeat ?? "off") : null,
+    previous: "skip",
     controllable: session.SupportsRemoteControl === true,
     item: readTrack(item),
   };

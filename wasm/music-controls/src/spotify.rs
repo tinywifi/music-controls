@@ -7,6 +7,7 @@ use crate::{
    player::{
       Failure,
       Player,
+      Previous,
       Repeat,
       Track,
       boolean,
@@ -137,12 +138,30 @@ fn read_player(value: &Value) -> Result<Player, Failure> {
       Some("track") => Repeat::Track,
       _ => return Err(unreadable()),
    };
+   // What the playing device won't take, like Spotifast's, which can't skip back, shuffle or
+   // repeat. Spotify refuses those with "Restriction violated", so their buttons go.
+   let disallows = object(value, "actions").and_then(|actions| object(&actions, "disallows"));
+   let disallowed = |action: &str| {
+      disallows
+         .as_ref()
+         .and_then(|disallows| boolean(disallows, action))
+         == Some(true)
+   };
+   let previous = if !disallowed("skipping_prev") {
+      Some(Previous::Skip)
+   } else if !disallowed("seeking") {
+      Some(Previous::Restart)
+   } else {
+      None
+   };
    // Episodes and ads come without a track, and show as nothing playing.
    Ok(Player {
       is_playing,
       progress_ms,
-      shuffle: Some(shuffle),
-      repeat: Some(repeat),
+      shuffle: (!disallowed("toggling_shuffle")).then_some(shuffle),
+      repeat: (!(disallowed("toggling_repeat_context") && disallowed("toggling_repeat_track")))
+         .then_some(repeat),
+      previous,
       controllable: true,
       item: read_track(field(value, "item"))?,
    })

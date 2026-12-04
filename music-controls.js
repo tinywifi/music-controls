@@ -48,6 +48,7 @@
       progress_ms: typeof play.PositionTicks === "number" ? play.PositionTicks / TICKS_PER_MS : null,
       shuffle_state: supported.includes("SetShuffleQueue") ? play.PlaybackOrder === "Shuffle" : null,
       repeat_state: supported.includes("SetRepeatMode") ? repeat ?? "off" : null,
+      previous: "skip",
       controllable: session.SupportsRemoteControl === true,
       item: readTrack(item)
     };
@@ -148,11 +149,15 @@
     if (typeof is_playing !== "boolean" || progress_ms !== null && typeof progress_ms !== "number" || typeof shuffle_state !== "boolean" || !REPEATS.includes(repeat_state)) {
       throw new Error("Spotify sent a player state this plugin can't read");
     }
+    const actions2 = isObject(value.actions) ? value.actions : {};
+    const disallows = isObject(actions2.disallows) ? actions2.disallows : {};
+    const disallowed = (action) => disallows[action] === true;
     return {
       is_playing,
       progress_ms,
-      shuffle_state,
-      repeat_state,
+      shuffle_state: disallowed("toggling_shuffle") ? null : shuffle_state,
+      repeat_state: disallowed("toggling_repeat_context") && disallowed("toggling_repeat_track") ? null : repeat_state,
+      previous: !disallowed("skipping_prev") ? "skip" : disallowed("seeking") ? null : "restart",
       controllable: true,
       item: readTrack2(item)
     };
@@ -401,7 +406,7 @@
   var actions = {
     toggle: () => state?.is_playing ? provider().pause() : provider().play(),
     next: () => provider().next(),
-    previous: () => settings.previousButtonRestartsTrack && position() > 3e3 ? provider().restart() : provider().previous(),
+    previous: () => state?.previous === "restart" || settings.previousButtonRestartsTrack && position() > 3e3 ? provider().restart() : provider().previous(),
     shuffle: () => provider().setShuffle(!state?.shuffle_state),
     repeat: () => {
       const order = ["off", "context", "track"];
@@ -609,8 +614,10 @@
     if (now.shuffle_state !== null) {
       shown2.push({ label: "Shuffle", icon: ICONS.shuffle, active: now.shuffle_state, onPress: press(actions.shuffle) });
     }
+    if (now.previous !== null) {
+      shown2.push({ label: "Previous", icon: ICONS.previous, onPress: press(actions.previous) });
+    }
     shown2.push(
-      { label: "Previous", icon: ICONS.previous, onPress: press(actions.previous) },
       {
         label: now.is_playing ? "Pause" : "Play",
         icon: now.is_playing ? ICONS.pause : ICONS.play,

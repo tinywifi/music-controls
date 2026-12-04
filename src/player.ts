@@ -17,6 +17,9 @@ export interface Player {
   // Null when the source can't change it, which hides its button.
   shuffle_state: boolean | null;
   repeat_state: Repeat | null;
+  // What previous does: skip back, start the song over where the player can't skip back, or
+  // nothing, which hides its button.
+  previous: "skip" | "restart" | null;
   // False when the source shows what plays but can't be controlled, which hides the buttons.
   controllable: boolean;
   item: Track | null;
