@@ -633,6 +633,31 @@ async function scroll() {
   }
 }
 
+// The WASM build adds cover art and needs Sunbird 0.6.8, which plugins can't detect, so this asks
+// once whether to switch and says what it needs. Installed, it replaces this build.
+const WASM_URL = "https://raw.githubusercontent.com/verstummter/music-controls/main/music-controls.wasm";
+const WASM_ASKED = "wasmPromptAnswered";
+
+async function suggestWasm() {
+  if (!DRAWS || phoenix.storage.get<boolean>(WASM_ASKED)) return;
+  // Leaves Discord time to finish starting before the dialog.
+  await phoenix.sleep(8_000);
+  if (!running) return;
+  const picked = await phoenix.ui.choose({
+    title: "music-controls has a WASM build",
+    message:
+      "It shows the song's cover art in the panel and needs Sunbird 0.6.8 or newer. " +
+      "Copy the link and paste it under Settings → Sunbird → install a plugin from a URL; it replaces this one.",
+    options: ["Copy link", "Later", "Don't ask again"],
+  });
+  if (picked === 0) {
+    phoenix.ui.copy(WASM_URL);
+    phoenix.ui.toast("Link copied, paste it under Settings → Sunbird → install a plugin from a URL");
+  }
+  if (picked === 0 || picked === 2) phoenix.storage.set(WASM_ASKED, true);
+}
+
 rebuild();
 void watch();
 void scroll();
+void suggestWasm();

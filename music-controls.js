@@ -1,5 +1,5 @@
 // @description Spotify or Jellyfin controls and lyrics above your account, like MusicControls
-// @version 0.2.0
+// @version 0.2.1
 // @author verstummter
 // @min-sunbird 2026.11.29.2238
 // @permissions discord http
@@ -751,7 +751,25 @@
       player.update(playerContent());
     }
   }
+  var WASM_URL = "https://raw.githubusercontent.com/verstummter/music-controls/main/music-controls.wasm";
+  var WASM_ASKED = "wasmPromptAnswered";
+  async function suggestWasm() {
+    if (!DRAWS || phoenix.storage.get(WASM_ASKED)) return;
+    await phoenix.sleep(8e3);
+    if (!running) return;
+    const picked = await phoenix.ui.choose({
+      title: "music-controls has a WASM build",
+      message: "It shows the song's cover art in the panel and needs Sunbird 0.6.8 or newer. Copy the link and paste it under Settings \u2192 Sunbird \u2192 install a plugin from a URL; it replaces this one.",
+      options: ["Copy link", "Later", "Don't ask again"]
+    });
+    if (picked === 0) {
+      phoenix.ui.copy(WASM_URL);
+      phoenix.ui.toast("Link copied, paste it under Settings \u2192 Sunbird \u2192 install a plugin from a URL");
+    }
+    if (picked === 0 || picked === 2) phoenix.storage.set(WASM_ASKED, true);
+  }
   rebuild();
   void watch();
   void scroll();
+  void suggestWasm();
 })();
