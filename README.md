@@ -2,8 +2,8 @@
 
 A [Sunbird](https://github.com/sunbird-tools/sunbird) plugin that puts music controls and synced lyrics above your account at the bottom of the channel list, for Spotify or your own Jellyfin server. Ported from Equicord's MusicControls.
 
-- the song, artists and album, with a seek bar and the elapsed and total time
-- shuffle, previous, play/pause, next and repeat (shuffle and repeat light up when they're on, and only show up when the player can change them)
+- the song, artists and album with its cover art (WASM build), a seek bar and the elapsed and total time
+- shuffle, previous, play/pause, next and repeat (shuffle and repeat light up when they're on, and only show up when the player can change them, so not in Spotify's DJ for example)
 - synced lyrics from [LRCLIB](https://lrclib.net), the current line over the next one, above or below the player
 - hides itself after you've been paused for a while (you pick how long)
 - follows your Discord theme
@@ -12,7 +12,6 @@ A [Sunbird](https://github.com/sunbird-tools/sunbird) plugin that puts music con
 
 These need things Sunbird doesn't give plugins yet, so they may come once it does:
 
-- album art (plugins can't draw images in panels yet)
 - seeking by clicking the bar, and a volume slider (no clickable bars or sliders yet)
 - controls that only show on hover (plugins can't tell when you're hovering)
 - opening the song in the Spotify app (only web and Discord links can be opened)
@@ -21,13 +20,21 @@ These need things Sunbird doesn't give plugins yet, so they may come once it doe
 
 ## Install
 
-Needs Sunbird `2026.11.29.2238` or newer, on desktop (Windows, Linux or macOS). Older builds refuse to load it.
+Needs Sunbird 0.6.8 or newer, on desktop (Windows, Linux or macOS). Older builds refuse to load it.
 
 In Discord go to Settings → Sunbird, choose to install a plugin from a URL and paste:
 
 ```
+https://raw.githubusercontent.com/verstummter/music-controls/main/music-controls.wasm
+```
+
+**On an older Sunbird** (`2026.11.29.2238` or newer), install the JS build instead. It's the same plugin without the cover art:
+
+```
 https://raw.githubusercontent.com/verstummter/music-controls/main/music-controls.js
 ```
+
+If both are installed, the WASM one is used.
 
 **Spotify:** connect it under User Settings → Connections first. Spotify only lets Premium accounts use the playback controls.
 
@@ -44,25 +51,19 @@ Music source (Spotify or Jellyfin), Jellyfin server, API key and user, show musi
 
 ## Building
 
+The WASM build's source is in `wasm/`. It needs the nightly in `wasm/rust-toolchain.toml`, binaryen's `wasm-opt`, and Sunbird's `plugin-pack`:
+
+```
+plugin-pack wasm/music-controls --out .   # writes music-controls.wasm
+```
+
+The JS build's source is in `src/`:
+
 ```
 npm install
 npm run types   # fetches Sunbird's phoenix.d.ts
 npm run check
 npm run build   # writes music-controls.js
-```
-
-## WASM version
-
-`music-controls.wasm` is the same plugin built as a Sunbird WASM component, with the song's cover art in the panel. It needs Sunbird 0.6.8 or newer (older ones refuse it), and replaces the JS version when both are installed. Install it from:
-
-```
-https://raw.githubusercontent.com/verstummter/music-controls/main/music-controls.wasm
-```
-
-Its source is in `wasm/`. Building it needs the nightly in `wasm/rust-toolchain.toml`, binaryen's `wasm-opt`, and Sunbird's `plugin-pack`:
-
-```
-plugin-pack wasm/music-controls --out .   # writes music-controls.wasm
 ```
 
 ## License
