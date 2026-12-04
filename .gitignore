@@ -2,5 +2,4 @@ node_modules/
 phoenix.d.ts
 wasm/target/
 wasm/.cargo/
-*.wasm
 wasm/Cargo.lock

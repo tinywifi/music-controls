@@ -791,6 +791,8 @@ struct MusicControls;
    description: "Spotify or Jellyfin controls and lyrics above your account, like MusicControls",
    version: "0.3.0",
    author: "verstummter",
+   // 0.6.8, the first Sunbird whose panels draw cover art without crashing on Discord 2383+.
+   min_sunbird: "2026.12.04.0009",
 )]
 impl Plugin for MusicControls {
    async fn init() -> Result<(), String> {
