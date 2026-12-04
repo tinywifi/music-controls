@@ -388,13 +388,20 @@ let lyricsPanel: Phoenix.UserPanelHandle | undefined;
 function press(run: () => Promise<void>) {
   return () => {
     void (async () => {
+      let failed = false;
       try {
         await run();
-        // Sources report the new state a moment after they act.
-        await phoenix.sleep(400);
+      } catch (err) {
+        failed = true;
+        phoenix.ui.toast(message(err));
+      }
+      // Sources report the new state a moment after they act, and one that refused can have
+      // acted anyway, so the panel catches up either way.
+      await phoenix.sleep(400);
+      try {
         await refresh();
       } catch (err) {
-        phoenix.ui.toast(message(err));
+        if (!failed) phoenix.ui.toast(message(err));
       }
     })();
   };

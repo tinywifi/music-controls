@@ -35,6 +35,10 @@ use crate::{
          Kind,
          Value,
       },
+      log::{
+         Level,
+         write,
+      },
    },
 };
 
@@ -239,17 +243,36 @@ async fn request(method: Method, route: &str) -> Result<Response, Failure> {
 }
 
 fn failure(res: &Response) -> Failure {
+   let error = parse(&res.body).and_then(|body| object(&body, "error"));
+   let detail = error
+      .as_ref()
+      .and_then(|error| text(error, "message"))
+      .unwrap_or_default();
+   let reason = error
+      .as_ref()
+      .and_then(|error| text(error, "reason"))
+      .unwrap_or_default();
    match res.status {
-      403 => Failure::user("Spotify only allows this with Premium."),
+      // Spotify answers 403 for a command the player refuses too, not only without Premium,
+      // and says which in the error.
+      403 => {
+         write(Level::Warn, &format!(
+            "Spotify refused (403): {}{}",
+            if detail.is_empty() { "no message" } else { &detail },
+            if reason.is_empty() { String::new() } else { format!(" [{reason}]") },
+         ));
+         if format!("{detail} {reason}").to_lowercase().contains("premium") {
+            Failure::user("Spotify only allows this with Premium.")
+         } else if detail.is_empty() {
+            Failure::user("Spotify refused that.")
+         } else {
+            Failure::user(format!("Spotify refused that: {detail}."))
+         }
+      },
       404 => Failure::user("Nothing is playing. Start Spotify on a device first."),
       429 => rate_limited(),
-      status => {
-         let detail = parse(&res.body)
-            .and_then(|body| object(&body, "error"))
-            .and_then(|error| text(&error, "message"))
-            .map_or_default(|message| format!(": {message}"));
-         Failure::user(format!("Spotify said {status}{detail}."))
-      },
+      status if detail.is_empty() => Failure::user(format!("Spotify said {status}.")),
+      status => Failure::user(format!("Spotify said {status}: {detail}.")),
    }
 }
 

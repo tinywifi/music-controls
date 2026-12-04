@@ -97,16 +97,24 @@ async function request(method: string, route: string, retry = true): Promise<Pho
 }
 
 function failure(res: Phoenix.FetchResponse): ProviderError {
-  if (res.status === 403) return new ProviderError("Spotify only allows this with Premium.");
   if (res.status === 404) return new ProviderError("Nothing is playing. Start Spotify on a device first.");
   if (res.status === 429) return new RateLimited("Spotify is rate limiting, try again in a moment.", pausedUntil);
   let detail = "";
+  let reason = "";
   try {
     const body = res.json<unknown>();
     const error = isObject(body) ? body.error : undefined;
     if (isObject(error) && typeof error.message === "string") detail = error.message;
+    if (isObject(error) && typeof error.reason === "string") reason = error.reason;
   } catch {
     // Not JSON, the status says enough.
+  }
+  if (res.status === 403) {
+    // Spotify answers 403 for a command the player refuses too, not only without Premium, and
+    // says which in the error.
+    phoenix.log.warn(`music-controls: Spotify refused (403): ${detail || "no message"}${reason ? ` [${reason}]` : ""}`);
+    if (/premium/i.test(`${detail} ${reason}`)) return new ProviderError("Spotify only allows this with Premium.");
+    return new ProviderError(detail ? `Spotify refused that: ${detail}.` : "Spotify refused that.");
   }
   return new ProviderError(`Spotify said ${res.status}${detail ? `: ${detail}` : ""}.`);
 }

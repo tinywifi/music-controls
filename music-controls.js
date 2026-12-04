@@ -200,15 +200,21 @@
     return res;
   }
   function failure(res) {
-    if (res.status === 403) return new ProviderError("Spotify only allows this with Premium.");
     if (res.status === 404) return new ProviderError("Nothing is playing. Start Spotify on a device first.");
     if (res.status === 429) return new RateLimited("Spotify is rate limiting, try again in a moment.", pausedUntil);
     let detail = "";
+    let reason = "";
     try {
       const body = res.json();
       const error = isObject(body) ? body.error : void 0;
       if (isObject(error) && typeof error.message === "string") detail = error.message;
+      if (isObject(error) && typeof error.reason === "string") reason = error.reason;
     } catch {
+    }
+    if (res.status === 403) {
+      phoenix.log.warn(`music-controls: Spotify refused (403): ${detail || "no message"}${reason ? ` [${reason}]` : ""}`);
+      if (/premium/i.test(`${detail} ${reason}`)) return new ProviderError("Spotify only allows this with Premium.");
+      return new ProviderError(detail ? `Spotify refused that: ${detail}.` : "Spotify refused that.");
     }
     return new ProviderError(`Spotify said ${res.status}${detail ? `: ${detail}` : ""}.`);
   }
@@ -542,12 +548,18 @@
   function press(run) {
     return () => {
       void (async () => {
+        let failed = false;
         try {
           await run();
-          await phoenix.sleep(400);
+        } catch (err) {
+          failed = true;
+          phoenix.ui.toast(message(err));
+        }
+        await phoenix.sleep(400);
+        try {
           await refresh();
         } catch (err) {
-          phoenix.ui.toast(message(err));
+          if (!failed) phoenix.ui.toast(message(err));
         }
       })();
     };

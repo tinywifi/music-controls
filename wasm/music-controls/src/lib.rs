@@ -425,12 +425,16 @@ async fn refresh() -> Result<bool, Failure> {
 }
 
 async fn press(hook: Hook) {
-   let pressed = async {
-      source().act(hook).await?;
-      sleep(SETTLE_MS).await;
-      refresh().await.map(|_| ())
-   };
-   if let Err(failure) = pressed.await {
+   let acted = source().act(hook).await;
+   if let Err(failure) = &acted {
+      toast(&message(failure));
+   }
+   // Sources report the new state a moment after they act, and one that refused can have acted
+   // anyway, so the panel catches up either way.
+   sleep(SETTLE_MS).await;
+   if let Err(failure) = refresh().await
+      && acted.is_ok()
+   {
       toast(&message(&failure));
    }
 }
