@@ -5,7 +5,7 @@ import { countGraphemes, splitGraphemes } from "unicode-segmenter/grapheme";
 
 import { cider } from "./cider";
 import { jellyfin } from "./jellyfin";
-import { isObject, ProviderError, RateLimited, type Line, type Player, type Provider, type Repeat, type Track } from "./player";
+import { isObject, ProviderError, RateLimited, Unavailable, type Line, type Player, type Provider, type Repeat, type Track } from "./player";
 import { spotify } from "./spotify";
 
 const LYRICS = "https://lrclib.net/api";
@@ -653,13 +653,12 @@ async function watch() {
           state = null;
           noteActivity();
           draw();
-          // Rate limited: wait out the shared pause, quietly. The source not set up or
-          // refusing: say why, and ask again much later. Anything else, like Discord not
-          // having a session yet right after start, is retried soon.
+          // Wait out rate limits quietly. Connection failures use the normal poll delay.
+          // Problems the user can fix are shown once and retried much later.
           if (err instanceof RateLimited) {
             nextCheck = Math.max(nextCheck, err.until);
           } else if (err instanceof ProviderError) {
-            nextCheck = Date.now() + BACKOFF_MS;
+            nextCheck = Date.now() + (err instanceof Unavailable ? POLL_MS : BACKOFF_MS);
             if (err.message !== reported) {
               reported = err.message;
               phoenix.log.warn("music-controls:", err.message);

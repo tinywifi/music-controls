@@ -76,6 +76,8 @@ pub struct Player {
 pub enum Failure {
    /// A problem the user can act on; its message is shown as is.
    User(String),
+   /// The source may be starting or restarting, so try again on the normal poll.
+   Unavailable(String),
    /// The source answered 429; every request waits out the pause, which ends at `until`.
    RateLimited { message: String, until: u64 },
    /// Anything else, like Discord having no session yet right after start, retried soon.

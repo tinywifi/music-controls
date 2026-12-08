@@ -63,7 +63,7 @@ impl Config {
          body: body.map(String::into_bytes),
       })
       .await
-      .map_err(|_| Failure::user(format!("Couldn't reach Cider on port {port}.")))?;
+      .map_err(|_| Failure::Unavailable(format!("Couldn't reach Cider on port {port}.")))?;
       if res.status == 401 || res.status == 403 {
          return Err(Failure::user(
             "Cider refused the API token. Check that it has Playback access.",

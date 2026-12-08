@@ -54,8 +54,6 @@ struct Record {
 struct State {
    /// Each song's lines, `None` for a song without synced lyrics, oldest first.
    cache:        Vec<(String, Option<Vec<Line>>)>,
-   /// Bumped by a purge, so a lookup started before it doesn't refill the cache.
-   generation:   u64,
    /// The lyrics last loaded and the song they belong to, shown only while that song plays.
    shown:        Option<(String, Option<Vec<Line>>)>,
    loaded_for:   Option<String>,
@@ -69,11 +67,15 @@ struct State {
 }
 
 impl State {
+   fn needs_load(&self, key: &str) -> bool {
+      self.loaded_for.as_deref() != Some(key)
+         && (self.failed_for.as_deref() != Some(key) || now() >= self.retry_at)
+   }
+
    fn reset_loaded(&mut self) {
       self.loads += 1;
       self.shown = None;
       self.loaded_for = None;
-      self.failed_for = None;
    }
 }
 
@@ -93,21 +95,27 @@ pub fn shown(track: &Track) -> Option<Vec<Line>> {
    })
 }
 
-/// Lets the next load ask again, as after the panels are rebuilt.
-pub fn forget_loaded() {
-   STATE.with_borrow_mut(|state| state.loaded_for = None);
+/// Drops results still on their way for an earlier song and says whether this one needs a lookup.
+pub fn follow(track: Option<&Track>) -> bool {
+   let key = track.map(Track::key);
+   STATE.with_borrow_mut(|state| {
+      if state.loaded_for.is_some() && state.loaded_for != key {
+         state.reset_loaded();
+      }
+      key.as_deref().is_some_and(|key| state.needs_load(key))
+   })
 }
 
 pub fn reset_loaded() {
-   STATE.with_borrow_mut(State::reset_loaded);
+   STATE.with_borrow_mut(|state| {
+      state.reset_loaded();
+      state.failed_for = None;
+   });
 }
 
 pub fn purge() {
-   STATE.with_borrow_mut(|state| {
-      state.cache.clear();
-      state.generation += 1;
-      state.reset_loaded();
-   });
+   STATE.with_borrow_mut(|state| state.cache.clear());
+   reset_loaded();
 }
 
 /// A record with synced lyrics, or `None` for one without them (instrumentals, plain lyrics
@@ -217,7 +225,7 @@ async fn lrclib(route: &str) -> Result<Response, String> {
    Ok(res)
 }
 
-async fn fetch(track: &Track) -> Result<Option<Vec<Line>>, String> {
+async fn fetch(track: &Track, load: u64) -> Result<Option<Vec<Line>>, String> {
    let key = track.key();
    if let Some(lines) = STATE.with_borrow(|state| {
       state
@@ -228,7 +236,6 @@ async fn fetch(track: &Track) -> Result<Option<Vec<Line>>, String> {
    }) {
       return Ok(lines);
    }
-   let generation = STATE.with_borrow(|state| state.generation);
    let artist = track.artists.first().cloned().unwrap_or_default();
    let seconds = track.duration_ms / 1000.0;
    // An exact match on title, artist, album and length first, then a search, which finds songs
@@ -254,7 +261,7 @@ async fn fetch(track: &Track) -> Result<Option<Vec<Line>>, String> {
    } else {
       return Err(format!("LRCLIB said {}", exact.status));
    };
-   if record.is_none() {
+   if record.is_none() && STATE.with_borrow(|state| load == state.loads) {
       let found = lrclib(&format!(
          "/search?{}",
          query(&[("artist_name", &artist), ("track_name", &track.name)])
@@ -280,7 +287,7 @@ async fn fetch(track: &Track) -> Result<Option<Vec<Line>>, String> {
    let parsed = record.map_or_default(|record| parse_lrc(&record.synced));
    let lines = (!parsed.is_empty()).then_some(parsed);
    STATE.with_borrow_mut(|state| {
-      if generation != state.generation {
+      if load != state.loads {
          return;
       }
       state.cache.push((key, lines.clone()));
@@ -296,8 +303,7 @@ async fn fetch(track: &Track) -> Result<Option<Vec<Line>>, String> {
 pub async fn load(track: &Track, source: Source) -> bool {
    let key = track.key();
    let mine = STATE.with_borrow_mut(|state| {
-      let waiting = state.failed_for.as_ref() == Some(&key) && now() < state.retry_at;
-      if state.loaded_for.as_ref() == Some(&key) || waiting {
+      if !state.needs_load(&key) {
          return None;
       }
       state.loads += 1;
@@ -313,26 +319,22 @@ pub async fn load(track: &Track, source: Source) -> bool {
    }
    let found = match native {
       Some(lines) => Ok(Some(lines)),
-      None => fetch(track).await,
+      None => fetch(track, mine).await,
    };
+   if STATE.with_borrow(|state| mine != state.loads) {
+      return false;
+   }
    match found {
       Ok(found) => {
-         STATE.with_borrow_mut(|state| {
-            let newest = mine == state.loads;
-            if newest {
-               state.shown = Some((key, found));
-            }
-            newest
-         })
+         STATE.with_borrow_mut(|state| state.shown = Some((key, found)));
+         true
       },
       Err(err) => {
          write(Level::Warn, &format!("lyrics: {err}"));
          STATE.with_borrow_mut(|state| {
-            if mine == state.loads {
-               state.loaded_for = None;
-               state.failed_for = Some(key);
-               state.retry_at = (now() + RETRY_MS).max(state.paused_until);
-            }
+            state.loaded_for = None;
+            state.failed_for = Some(key);
+            state.retry_at = (now() + RETRY_MS).max(state.paused_until);
          });
          false
       },

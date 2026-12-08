@@ -1,6 +1,6 @@
 // Cider's local playback API, reached with a Playback token made in the app.
 
-import { isObject, ProviderError, type Line, type Player, type Provider, type Repeat } from "./player";
+import { isObject, ProviderError, Unavailable, type Line, type Player, type Provider, type Repeat } from "./player";
 
 const REPEAT_TO: Record<Repeat, string> = { off: "none", context: "all", track: "one" };
 const REPEAT_FROM = new Map<string, Repeat>([["none", "off"], ["all", "context"], ["one", "track"]]);
@@ -21,7 +21,7 @@ export function cider(config: () => { port: number; apiToken: string }): Provide
         body,
       });
     } catch {
-      throw new ProviderError(`Couldn't reach Cider on port ${port}.`);
+      throw new Unavailable(`Couldn't reach Cider on port ${port}.`);
     }
     if (res.status === 401 || res.status === 403) {
       throw new ProviderError("Cider refused the API token. Check that it has Playback access.");

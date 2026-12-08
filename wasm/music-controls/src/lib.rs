@@ -67,8 +67,6 @@ const BACKOFF_MS: u64 = 5 * 60_000;
 const TYPING_MS: u64 = 2_000;
 /// How long a source takes to report the new state after it acts.
 const SETTLE_MS: u32 = 400;
-/// How often the lyrics worker looks for a song without lyrics.
-const LYRICS_MS: u32 = 250;
 /// About what fits across the panel at the sidebar's usual width.
 const WRAP_CHARS: usize = 30;
 /// The player's title and artist line scroll sideways when they don't fit, a step every
@@ -349,7 +347,9 @@ impl Source {
 
 fn message(failure: &Failure) -> String {
    match failure {
-      Failure::User(message) | Failure::RateLimited { message, .. } => message.clone(),
+      Failure::User(message) | Failure::Unavailable(message) | Failure::RateLimited { message, .. } => {
+         message.clone()
+      },
       Failure::Other(detail) => {
          write(Level::Error, detail);
          format!(
@@ -461,17 +461,21 @@ fn repeated_position(last: Option<&Player>, next: Option<&Player>) -> bool {
          .is_some_and(|(last, next)| last.key() == next.key())
 }
 
-/// Loads the playing song's lyrics whenever it has none yet, and redraws once they are in. It
-/// runs apart from the polls and presses, so a slow lookup never holds up the controls.
+/// Lets each song's lookup run on its own, so a slow request from an earlier song can finish
+/// without holding up the controls or the next song's lyrics.
+fn queue_lyrics() {
+   let track = current_track();
+   if lyrics::follow(track.as_ref()) && lyrics_on() {
+      defer(Hook::Lyrics.into(), 0);
+   }
+}
+
 async fn fetch_lyrics() {
-   loop {
-      if lyrics_on()
-         && let Some(track) = current_track()
-         && lyrics::load(&track, source()).await
-      {
-         draw();
-      }
-      sleep(LYRICS_MS).await;
+   if lyrics_on()
+      && let Some(track) = current_track()
+      && lyrics::load(&track, source()).await
+   {
+      draw();
    }
 }
 
@@ -494,6 +498,7 @@ async fn refresh() -> Result<bool, Failure> {
       state.player = next;
       note_activity(state);
    });
+   queue_lyrics();
    draw();
    Ok(true)
 }
@@ -754,7 +759,7 @@ fn rebuild() {
          panels.lyrics = add_panel(lyrics_on());
       }
    });
-   lyrics::forget_loaded();
+   queue_lyrics();
    draw();
 }
 
@@ -792,6 +797,7 @@ async fn watch() {
                      state.player = None;
                      note_activity(state);
                   });
+                  lyrics::follow(None);
                   draw();
                   report(failure);
                },
@@ -807,16 +813,21 @@ async fn watch() {
    }
 }
 
-/// Rate limited: waits out the shared pause, quietly. The source not set up or refusing: says
-/// why, and asks again much later. Anything else is retried on the next poll.
+/// Waits out rate limits quietly. Connection failures use the normal poll delay. Problems
+/// the user can fix are shown once and retried much later.
 fn report(failure: Failure) {
+   let backoff = if matches!(failure, Failure::Unavailable(_)) {
+      POLL_MS
+   } else {
+      BACKOFF_MS
+   };
    match failure {
       Failure::RateLimited { until, .. } => {
          STATE.with_borrow_mut(|state| state.next_check = state.next_check.max(until));
       },
-      Failure::User(message) => {
+      Failure::User(message) | Failure::Unavailable(message) => {
          let fresh = STATE.with_borrow_mut(|state| {
-            state.next_check = now() + BACKOFF_MS;
+            state.next_check = now() + backoff;
             let fresh = state.reported.as_ref() != Some(&message);
             state.reported = Some(message.clone());
             fresh
@@ -884,7 +895,6 @@ impl Plugin for MusicControls {
       rebuild();
       defer(Hook::Watch.into(), 0);
       defer(Hook::Scroll.into(), 0);
-      defer(Hook::Lyrics.into(), 0);
       Ok(())
    }
 
@@ -928,6 +938,8 @@ impl Plugin for MusicControls {
    async fn setting_pressed(key: String) {
       if key == "purgeLyricsCache" {
          lyrics::purge();
+         queue_lyrics();
+         draw();
          toast("Lyrics cache purged");
       }
    }
