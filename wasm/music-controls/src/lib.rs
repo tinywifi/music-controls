@@ -44,6 +44,8 @@ use sunbird::plugin::{
    },
 };
 
+use unicode_segmentation::UnicodeSegmentation;
+
 use crate::{
    exports::sunbird::plugin::ui_handler::Event,
    player::{
@@ -523,8 +525,8 @@ fn clock(ms: f64) -> String {
    format!("{}:{:02}", total / 60, total % 60)
 }
 
-fn chars(text: &str) -> usize {
-   text.chars().count()
+fn grapheme_count(text: &str) -> usize {
+   text.graphemes(true).count()
 }
 
 /// Breaks `text` between words into lines of at most `WRAP_CHARS`, and a longer word on its own.
@@ -532,7 +534,7 @@ fn wrap(text: &str) -> String {
    let mut lines = Vec::new();
    let mut line = String::new();
    for word in text.split_whitespace() {
-      if !line.is_empty() && chars(&line) + 1 + chars(word) > WRAP_CHARS {
+      if !line.is_empty() && grapheme_count(&line) + 1 + grapheme_count(word) > WRAP_CHARS {
          lines.push(std::mem::take(&mut line));
          line.push_str(word);
       } else {
@@ -541,11 +543,7 @@ fn wrap(text: &str) -> String {
          }
          line.push_str(word);
       }
-      while chars(&line) > WRAP_CHARS {
-         let cut = line
-            .char_indices()
-            .nth(WRAP_CHARS)
-            .map_or(line.len(), |(at, _)| at);
+      while let Some((cut, _)) = line.grapheme_indices(true).nth(WRAP_CHARS) {
          let rest = line.split_off(cut);
          lines.push(std::mem::replace(&mut line, rest));
       }
@@ -559,19 +557,23 @@ fn wrap(text: &str) -> String {
 /// A `WRAP_CHARS` window onto `text` looping round, or `text` itself when it fits. With scrolling
 /// off, `text` cut short.
 fn marquee(text: &str, step: usize) -> String {
-   if chars(text) <= WRAP_CHARS {
+   if grapheme_count(text) <= WRAP_CHARS {
       return text.to_owned();
    }
    if !on("scrollTitles") {
-      return text.chars().take(WRAP_CHARS - 1).chain(['\u{2026}']).collect();
+      return text.graphemes(true).take(WRAP_CHARS - 1).chain(["\u{2026}"]).collect();
    }
-   let round = text.chars().chain(MARQUEE_GAP.chars()).collect::<Vec<_>>();
+   let round = text
+      .graphemes(true)
+      .chain(MARQUEE_GAP.graphemes(true))
+      .collect::<Vec<_>>();
    let offset = (step % (round.len() + MARQUEE_HOLD)).saturating_sub(MARQUEE_HOLD);
    round
       .iter()
       .chain(round.iter())
       .skip(offset)
       .take(WRAP_CHARS)
+      .copied()
       .collect()
 }
 
@@ -848,7 +850,7 @@ async fn scroll() {
          continue;
       }
       let (title, subtitle) = player_text(&track);
-      if chars(&title) <= WRAP_CHARS && chars(&subtitle) <= WRAP_CHARS {
+      if grapheme_count(&title) <= WRAP_CHARS && grapheme_count(&subtitle) <= WRAP_CHARS {
          continue;
       }
       STATE.with_borrow_mut(|state| state.marquee += 1);

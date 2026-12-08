@@ -1,6 +1,8 @@
 // Music controls and synced lyrics above your account, for the source picked in the settings:
 // Spotify (through the account connected to Discord), Jellyfin or Cider.
 
+import { countGraphemes, splitGraphemes } from "unicode-segmenter/grapheme";
+
 import { cider } from "./cider";
 import { jellyfin } from "./jellyfin";
 import { isObject, ProviderError, RateLimited, type Line, type Player, type Provider, type Repeat, type Track } from "./player";
@@ -467,15 +469,15 @@ let marqueeStep = 0;
 let marqueeFor: string | undefined;
 
 function overflows(text: string): boolean {
-  return [...text].length > WRAP_CHARS;
+  return countGraphemes(text) > WRAP_CHARS;
 }
 
 // A WRAP_CHARS window onto `text` looping round, or `text` itself when it fits. With scrolling
 // off, `text` cut short.
 function marquee(text: string): string {
   if (!overflows(text)) return text;
-  if (!settings.scrollTitles) return [...text].slice(0, WRAP_CHARS - 1).join("") + "\u2026";
-  const loop = [...text, ...MARQUEE_GAP];
+  if (!settings.scrollTitles) return [...splitGraphemes(text)].slice(0, WRAP_CHARS - 1).join("") + "\u2026";
+  const loop = [...splitGraphemes(text), ...MARQUEE_GAP];
   const offset = Math.max(0, (marqueeStep % (loop.length + MARQUEE_HOLD)) - MARQUEE_HOLD);
   return [...loop, ...loop].slice(offset, offset + WRAP_CHARS).join("");
 }
@@ -543,20 +545,20 @@ const WRAP_CHARS = 30;
 // Breaks `text` between words into lines of at most WRAP_CHARS, and a longer word on its own.
 function wrap(text: string): string {
   const lines: string[] = [];
-  let line = "";
+  let line: string[] = [];
   for (const word of text.split(/\s+/).filter(Boolean)) {
-    if (line && line.length + 1 + word.length > WRAP_CHARS) {
-      lines.push(line);
-      line = word;
-    } else {
-      line = line ? `${line} ${word}` : word;
+    const letters = [...splitGraphemes(word)];
+    if (line.length && line.length + 1 + letters.length > WRAP_CHARS) {
+      lines.push(line.join(""));
+      line = [];
     }
+    if (line.length) line.push(" ");
+    line = line.concat(letters);
     while (line.length > WRAP_CHARS) {
-      lines.push(line.slice(0, WRAP_CHARS));
-      line = line.slice(WRAP_CHARS);
+      lines.push(line.splice(0, WRAP_CHARS).join(""));
     }
   }
-  if (line) lines.push(line);
+  if (line.length) lines.push(line.join(""));
   return lines.join("\n");
 }
 
