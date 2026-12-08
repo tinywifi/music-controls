@@ -57,6 +57,8 @@ use crate::{
 
 const POLL_MS: u64 = 5_000;
 const TICK_MS: u32 = 1_000;
+const CIDER_TICK_MS: u32 = 250;
+const CIDER_POSITION_MS: u64 = 1_000;
 /// How long to wait before asking again when the source isn't set up or refuses.
 const BACKOFF_MS: u64 = 5 * 60_000;
 /// Source settings change with every key typed, so wait until typing stops.
@@ -423,16 +425,38 @@ fn position() -> f64 {
          return 0.0;
       };
       // Clamped, so a clock set back doesn't run the position backwards.
-      #[expect(clippy::cast_precision_loss, reason = "milliseconds since the last check")]
       let elapsed = if player.is_playing {
-         now().saturating_sub(state.fetched_at) as f64
+         now().saturating_sub(state.fetched_at)
       } else {
-         0.0
+         0
       };
+      // Cider reports the same position between its roughly one-second clock updates.
+      let since_sample = if cider_lyrics_on() {
+         elapsed.min(CIDER_POSITION_MS)
+      } else {
+         elapsed
+      };
+      #[expect(clippy::cast_precision_loss, reason = "milliseconds since the last check")]
+      let since_sample = since_sample as f64;
       track
          .duration_ms
-         .min(player.progress_ms.unwrap_or(0.0) + elapsed)
+         .min(player.progress_ms.unwrap_or(0.0) + since_sample)
    })
+}
+
+fn repeated_position(last: Option<&Player>, next: Option<&Player>) -> bool {
+   let (Some(last), Some(next)) = (last, next) else {
+      return false;
+   };
+   last.is_playing
+      && next.is_playing
+      && last.progress_ms.is_some()
+      && last.progress_ms == next.progress_ms
+      && last
+         .item
+         .as_ref()
+         .zip(next.item.as_ref())
+         .is_some_and(|(last, next)| last.key() == next.key())
 }
 
 /// Loads the playing song's lyrics whenever it has none yet, and redraws once they are in. It
@@ -462,8 +486,10 @@ async fn refresh() -> Result<bool, Failure> {
    }
    let next = next?;
    STATE.with_borrow_mut(|state| {
+      if !cider_lyrics_on() || !repeated_position(state.player.as_ref(), next.as_ref()) {
+         state.fetched_at = now();
+      }
       state.player = next;
-      state.fetched_at = now();
       note_activity(state);
    });
    draw();
@@ -744,14 +770,18 @@ fn switch_source(wait: u64) {
    draw();
 }
 
-// One loop asks the source every few seconds, and moves the progress and the lyric line on
-// every second in between. Another moves the marquee on, and a third loads lyrics.
+fn cider_lyrics_on() -> bool {
+   lyrics_on() && matches!(source(), Source::Cider)
+}
 
+// The watcher polls Cider more often while lyrics are on so line changes follow its clock.
 async fn watch() {
    loop {
+      let cider_lyrics = cider_lyrics_on();
       if controls_on() || lyrics_on() {
          if now() >= STATE.with_borrow(|state| state.next_check) {
-            STATE.with_borrow_mut(|state| state.next_check = now() + POLL_MS);
+            let poll = if cider_lyrics { u64::from(CIDER_TICK_MS) } else { POLL_MS };
+            STATE.with_borrow_mut(|state| state.next_check = now() + poll);
             match refresh().await {
                Ok(true) => STATE.with_borrow_mut(|state| state.reported = None),
                Ok(false) => {},
@@ -771,7 +801,7 @@ async fn watch() {
             draw();
          }
       }
-      sleep(TICK_MS).await;
+      sleep(if cider_lyrics { CIDER_TICK_MS } else { TICK_MS }).await;
    }
 }
 

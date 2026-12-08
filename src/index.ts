@@ -9,6 +9,8 @@ import { spotify } from "./spotify";
 const LYRICS = "https://lrclib.net/api";
 const POLL_MS = 5_000;
 const TICK_MS = 1_000;
+const CIDER_TICK_MS = 250;
+const CIDER_POSITION_MS = 1_000;
 // How long to wait before asking again when the source isn't set up or refuses.
 const BACKOFF_MS = 5 * 60_000;
 const LYRICS_KEPT = 20;
@@ -142,7 +144,8 @@ const settings = phoenix.settings.define({
       cacheGeneration++;
       resetLyrics();
       phoenix.ui.toast("Lyrics cache purged");
-      void loadLyrics().then(draw);
+      draw();
+      void loadLyrics();
     },
   },
 });
@@ -190,7 +193,15 @@ function position(): number {
   if (!state?.item) return 0;
   // Clamped, so a clock set back doesn't run the position backwards.
   const elapsed = state.is_playing ? Math.max(0, Date.now() - fetchedAt) : 0;
-  return Math.min(state.item.duration_ms, (state.progress_ms ?? 0) + elapsed);
+  // Cider reports the same position between its roughly one-second clock updates.
+  const sinceSample = ciderLyricsOn() ? Math.min(elapsed, CIDER_POSITION_MS) : elapsed;
+  return Math.min(state.item.duration_ms, (state.progress_ms ?? 0) + sinceSample);
+}
+
+function repeatedPosition(last: Player | null, next: Player | null): boolean {
+  if (!last?.is_playing || !next?.is_playing || !last.item || !next.item) return false;
+  return last.progress_ms !== null && last.progress_ms === next.progress_ms &&
+    trackKey(last.item) === trackKey(next.item);
 }
 
 // Refreshes overlap (a poll and the one after a button press), so only the newest one started
@@ -208,12 +219,12 @@ async function refresh(): Promise<boolean> {
     throw err;
   }
   if (mine !== refreshes) return false;
+  if (!ciderLyricsOn() || !repeatedPosition(state, next)) fetchedAt = Date.now();
   state = next;
-  fetchedAt = Date.now();
   noteActivity();
   draw();
   // Lyrics draw when they arrive, so a slow lookup never holds up the controls.
-  void loadLyrics().then(draw);
+  void loadLyrics();
   return true;
 }
 
@@ -372,7 +383,10 @@ async function loadLyrics() {
     const native = await provider().fetchLyrics?.(track);
     if (mine !== loads) return;
     const found = native ?? await fetchLyrics(track);
-    if (mine === loads) shown = { key, lines: found };
+    if (mine === loads) {
+      shown = { key, lines: found };
+      draw();
+    }
   } catch (err) {
     phoenix.log.warn("music-controls: lyrics:", err);
     if (mine === loads) {
@@ -578,7 +592,8 @@ function rebuild() {
   player?.update(null);
   lyricsPanel?.update(null);
   lyricsFor = undefined;
-  void loadLyrics().then(draw);
+  draw();
+  void loadLyrics();
 }
 
 // One loop: asks the source every few seconds, and moves the progress and the lyric line on
@@ -616,15 +631,20 @@ function ciderChanged() {
   if (settings.provider === "cider") switchSource(TYPING_MS);
 }
 
+function ciderLyricsOn(): boolean {
+  return settings.provider === "cider" && settings.showSpotifyLyrics;
+}
+
 async function watch() {
   if (!DRAWS) {
     phoenix.log.info("music-controls: the player only draws on desktop");
     return;
   }
   while (running) {
+    const ciderLyrics = ciderLyricsOn();
     if (settings.showSpotifyControls || settings.showSpotifyLyrics) {
       if (Date.now() >= nextCheck) {
-        nextCheck = Date.now() + POLL_MS;
+        nextCheck = Date.now() + (ciderLyrics ? CIDER_TICK_MS : POLL_MS);
         try {
           if (await refresh()) reported = undefined;
         } catch (err) {
@@ -649,7 +669,7 @@ async function watch() {
         draw();
       }
     }
-    await phoenix.sleep(TICK_MS);
+    await phoenix.sleep(ciderLyrics ? CIDER_TICK_MS : TICK_MS);
   }
 }
 
