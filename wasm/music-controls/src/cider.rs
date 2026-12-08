@@ -1,6 +1,7 @@
 //! Cider's local playback API, reached with a Playback token made in the app.
 
 use crate::{
+   lyrics::Line,
    player::{
       Failure,
       Player,
@@ -8,7 +9,9 @@ use crate::{
       Repeat,
       Track,
       boolean,
+      encode,
       field,
+      items,
       number,
       object,
       parse,
@@ -55,7 +58,7 @@ impl Config {
       }
       let res = http::fetch(Request {
          method,
-         url: format!("http://127.0.0.1:{port}/api/v2/playback{route}"),
+         url: format!("http://127.0.0.1:{port}/api/v2{route}"),
          headers,
          body: body.map(String::into_bytes),
       })
@@ -70,7 +73,7 @@ impl Config {
    }
 
    pub async fn fetch_player(&self) -> Result<Option<Player>, Failure> {
-      let res = self.request(Method::Get, "", None).await?;
+      let res = self.request(Method::Get, "/playback", None).await?;
       if !(200..300).contains(&res.status) {
          return Err(Failure::other(format!("Cider said {}", res.status)));
       }
@@ -84,6 +87,11 @@ impl Config {
       };
       let name = text(&item, "name")
          .ok_or_else(|| Failure::other("Cider sent a song this plugin can't read"))?;
+      let id = object(&item, "playParams").and_then(|params| {
+         text(&params, "catalogId")
+            .filter(|id| !id.is_empty())
+            .or_else(|| text(&params, "id").filter(|id| !id.is_empty()))
+      });
       let time = object(&data, "time");
       let seconds = |key| {
          time
@@ -113,7 +121,7 @@ impl Config {
          previous: Some(Previous::Skip),
          controllable: true,
          item: Some(Track {
-            id: None,
+            id,
             name,
             duration_ms: number(&item, "durationInMillis")
                .or_else(|| seconds("duration"))
@@ -128,13 +136,54 @@ impl Config {
       }))
    }
 
+   pub async fn fetch_lyrics(&self, track: &Track) -> Option<Vec<Line>> {
+      let id = track
+         .id
+         .as_deref()
+         .filter(|id| !matches!(*id, "" | "." | ".."))?;
+      // Look up the song by ID so a skip can't give it the next song's lyrics.
+      let res = self
+         .request(Method::Get, &format!("/lyrics/{}", encode(id)), None)
+         .await
+         .ok()?;
+      if !(200..300).contains(&res.status) {
+         return None;
+      }
+      let data = object(&parse(&res.body)?, "data")?;
+      let timing = object(&data, "source").and_then(|source| text(&source, "timingType"));
+      if timing.as_deref() == Some("None") {
+         return None;
+      }
+      let mut lines = items(&data, "lines")?
+         .iter()
+         .filter_map(|line| {
+            let start = number(line, "start")?;
+            let time = (start * 1000.0).round();
+            if !time.is_finite() || start < 0.0 {
+               return None;
+            }
+            Some(Line {
+               time,
+               text: text(line, "text")?.trim().to_owned(),
+            })
+         })
+         .collect::<Vec<_>>();
+      if !lines.iter().any(|line| !line.text.is_empty()) {
+         return None;
+      }
+      lines.sort_by(|a, b| a.time.total_cmp(&b.time));
+      Some(lines)
+   }
+
    async fn command(
       &self,
       method: Method,
       route: &str,
       body: Option<String>,
    ) -> Result<(), Failure> {
-      let res = self.request(method, route, body).await?;
+      let res = self
+         .request(method, &format!("/playback{route}"), body)
+         .await?;
       if !(200..300).contains(&res.status) {
          return Err(Failure::user(format!("Cider said {}.", res.status)));
       }

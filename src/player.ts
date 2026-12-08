@@ -3,6 +3,11 @@
 
 export type Repeat = "off" | "context" | "track";
 
+export interface Line {
+  time: number;
+  text: string;
+}
+
 export interface Track {
   id: string | null;
   name: string;
@@ -29,6 +34,7 @@ export interface Provider {
   name: string;
   // Null when nothing is playing.
   fetchPlayer(): Promise<Player | null>;
+  fetchLyrics?(track: Track): Promise<Line[] | null>;
   play(): Promise<void>;
   pause(): Promise<void>;
   next(): Promise<void>;

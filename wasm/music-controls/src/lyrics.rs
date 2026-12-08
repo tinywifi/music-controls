@@ -1,8 +1,9 @@
-//! Synced lyrics from LRCLIB, kept for the last few songs.
+//! Synced lyrics from the player or LRCLIB. LRCLIB results are kept for the last few songs.
 
 use std::cell::RefCell;
 
 use crate::{
+   Source,
    player::{
       Track,
       field,
@@ -67,6 +68,15 @@ struct State {
    paused_until: u64,
 }
 
+impl State {
+   fn reset_loaded(&mut self) {
+      self.loads += 1;
+      self.shown = None;
+      self.loaded_for = None;
+      self.failed_for = None;
+   }
+}
+
 thread_local! {
    static STATE: RefCell<State> = RefCell::default();
 }
@@ -88,12 +98,15 @@ pub fn forget_loaded() {
    STATE.with_borrow_mut(|state| state.loaded_for = None);
 }
 
+pub fn reset_loaded() {
+   STATE.with_borrow_mut(State::reset_loaded);
+}
+
 pub fn purge() {
    STATE.with_borrow_mut(|state| {
       state.cache.clear();
       state.generation += 1;
-      state.loaded_for = None;
-      state.failed_for = None;
+      state.reset_loaded();
    });
 }
 
@@ -280,7 +293,7 @@ async fn fetch(track: &Track) -> Result<Option<Vec<Line>>, String> {
 
 /// Loads `track`'s lyrics unless they are loaded already or failed a moment ago. True when it
 /// put new lines up to show.
-pub async fn load(track: &Track) -> bool {
+pub async fn load(track: &Track, source: Source) -> bool {
    let key = track.key();
    let mine = STATE.with_borrow_mut(|state| {
       let waiting = state.failed_for.as_ref() == Some(&key) && now() < state.retry_at;
@@ -294,7 +307,15 @@ pub async fn load(track: &Track) -> bool {
    let Some(mine) = mine else {
       return false;
    };
-   match fetch(track).await {
+   let native = source.fetch_lyrics(track).await;
+   if STATE.with_borrow(|state| mine != state.loads) {
+      return false;
+   }
+   let found = match native {
+      Some(lines) => Ok(Some(lines)),
+      None => fetch(track).await,
+   };
+   match found {
       Ok(found) => {
          STATE.with_borrow_mut(|state| {
             let newest = mine == state.loads;

@@ -3,7 +3,7 @@
 
 import { cider } from "./cider";
 import { jellyfin } from "./jellyfin";
-import { isObject, ProviderError, RateLimited, type Player, type Provider, type Repeat, type Track } from "./player";
+import { isObject, ProviderError, RateLimited, type Line, type Player, type Provider, type Repeat, type Track } from "./player";
 import { spotify } from "./spotify";
 
 const LYRICS = "https://lrclib.net/api";
@@ -19,11 +19,6 @@ const LYRICS_RETRY_MS = 60_000;
 const LRCLIB_PAUSE_MS = 60_000;
 // The panels draw on desktop only; on phones nothing is polled or looked up.
 const DRAWS = phoenix.platform === "windows" || phoenix.platform === "linux" || phoenix.platform === "macos";
-
-interface Line {
-  time: number;
-  text: string;
-}
 
 // The keys still say Spotify from before there were other sources, so saved choices carry over.
 const settings = phoenix.settings.define({
@@ -145,8 +140,7 @@ const settings = phoenix.settings.define({
     onPress() {
       lyricsCache.clear();
       cacheGeneration++;
-      lyricsFor = undefined;
-      failedFor = undefined;
+      resetLyrics();
       phoenix.ui.toast("Lyrics cache purged");
       void loadLyrics().then(draw);
     },
@@ -218,7 +212,7 @@ async function refresh(): Promise<boolean> {
   fetchedAt = Date.now();
   noteActivity();
   draw();
-  // Lyrics draw when they arrive, so a slow LRCLIB never holds up the controls.
+  // Lyrics draw when they arrive, so a slow lookup never holds up the controls.
   void loadLyrics().then(draw);
   return true;
 }
@@ -360,6 +354,13 @@ let retryAt = 0;
 // song, or one from before a purge, is dropped).
 let loads = 0;
 
+function resetLyrics() {
+  loads++;
+  lyricsFor = undefined;
+  failedFor = undefined;
+  shown = undefined;
+}
+
 async function loadLyrics() {
   const track = state?.item;
   if (!DRAWS || !track || !settings.showSpotifyLyrics) return;
@@ -368,7 +369,9 @@ async function loadLyrics() {
   const mine = ++loads;
   lyricsFor = key;
   try {
-    const found = await fetchLyrics(track);
+    const native = await provider().fetchLyrics?.(track);
+    if (mine !== loads) return;
+    const found = native ?? await fetchLyrics(track);
     if (mine === loads) shown = { key, lines: found };
   } catch (err) {
     phoenix.log.warn("music-controls: lyrics:", err);
@@ -598,6 +601,7 @@ function switchSource(wait = 0) {
   idleSince = null;
   nextCheck = Date.now() + wait;
   reported = undefined;
+  resetLyrics();
   draw();
 }
 

@@ -297,6 +297,13 @@ impl Source {
       }
    }
 
+   async fn fetch_lyrics(self, track: &Track) -> Option<Vec<lyrics::Line>> {
+      match self {
+         Self::Cider => cider_config().fetch_lyrics(track).await,
+         _ => None,
+      }
+   }
+
    async fn act(self, hook: Hook) -> Result<(), Failure> {
       let (playing, shuffle, repeat, previous) = STATE.with_borrow(|state| {
          let player = state.player.as_ref();
@@ -429,12 +436,12 @@ fn position() -> f64 {
 }
 
 /// Loads the playing song's lyrics whenever it has none yet, and redraws once they are in. It
-/// runs apart from the polls and presses, so a slow LRCLIB never holds up the controls.
+/// runs apart from the polls and presses, so a slow lookup never holds up the controls.
 async fn fetch_lyrics() {
    loop {
       if lyrics_on()
          && let Some(track) = current_track()
-         && lyrics::load(&track).await
+         && lyrics::load(&track, source()).await
       {
          draw();
       }
@@ -733,6 +740,7 @@ fn switch_source(wait: u64) {
       state.next_check = now() + wait;
       state.reported = None;
    });
+   lyrics::reset_loaded();
    draw();
 }
 
