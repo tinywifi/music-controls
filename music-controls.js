@@ -1,5 +1,5 @@
 // @description Spotify or Jellyfin controls and lyrics above your account, like MusicControls
-// @version 0.2.1
+// @version 0.2.2
 // @author verstummter
 // @min-sunbird 2026.11.29.2238
 // @permissions discord http
@@ -299,6 +299,13 @@
       default: false,
       onChange: () => rebuild()
     },
+    scrollTitles: {
+      type: "switch",
+      title: "Scroll long titles",
+      description: "Scroll a song title or artist that doesn't fit. Each step redraws Discord's window, so turn it off if Discord lags while one scrolls; long ones are cut short then.",
+      default: true,
+      onChange: () => draw()
+    },
     lyricsPosition: {
       type: "select",
       title: "Position of the lyrics",
@@ -579,6 +586,7 @@
   }
   function marquee(text) {
     if (!overflows(text)) return text;
+    if (!settings.scrollTitles) return [...text].slice(0, WRAP_CHARS - 1).join("") + "\u2026";
     const loop = [...text, ...MARQUEE_GAP];
     const offset = Math.max(0, marqueeStep % (loop.length + MARQUEE_HOLD) - MARQUEE_HOLD);
     return [...loop, ...loop].slice(offset, offset + WRAP_CHARS).join("");
@@ -744,7 +752,7 @@
       if (due < Date.now()) due = Date.now() + MARQUEE_MS;
       await phoenix.sleep(due - Date.now());
       const track = state?.item;
-      if (!player || !settings.showSpotifyControls || !track || idle()) continue;
+      if (!player || !settings.showSpotifyControls || !settings.scrollTitles || !track || idle()) continue;
       const { title, subtitle } = playerText(track);
       if (!overflows(title) && !overflows(subtitle)) continue;
       marqueeStep++;

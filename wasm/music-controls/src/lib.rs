@@ -133,6 +133,13 @@ fn setting(key: &str, kind: Kind) -> Spec {
          "Show lyrics",
          Some("The current line of the song's lyrics, next to the player"),
       ),
+      "scrollTitles" => (
+         "Scroll long titles",
+         Some(
+            "Scroll a song title or artist that doesn't fit. Each step redraws Discord's window, so \
+             turn it off if Discord lags while one scrolls; long ones are cut short then.",
+         ),
+      ),
       "lyricsPosition" => ("Position of the lyrics", None),
       "showMusicNoteOnNoLyrics" => (
          "Music note without lyrics",
@@ -175,6 +182,7 @@ fn define_settings() {
       setting("jellyfinUser", Kind::Text(String::new())),
       switch("showSpotifyControls", true),
       switch("showSpotifyLyrics", false),
+      switch("scrollTitles", true),
       select(
          "lyricsPosition",
          &[
@@ -487,10 +495,14 @@ fn wrap(text: &str) -> String {
    lines.join("\n")
 }
 
-/// A `WRAP_CHARS` window onto `text` looping round, or `text` itself when it fits.
+/// A `WRAP_CHARS` window onto `text` looping round, or `text` itself when it fits. With scrolling
+/// off, `text` cut short.
 fn marquee(text: &str, step: usize) -> String {
    if chars(text) <= WRAP_CHARS {
       return text.to_owned();
+   }
+   if !on("scrollTitles") {
+      return text.chars().take(WRAP_CHARS - 1).chain(['\u{2026}']).collect();
    }
    let round = text.chars().chain(MARQUEE_GAP.chars()).collect::<Vec<_>>();
    let offset = (step % (round.len() + MARQUEE_HOLD)).saturating_sub(MARQUEE_HOLD);
@@ -766,7 +778,7 @@ async fn scroll() {
       let Some(track) = current_track() else {
          continue;
       };
-      if !controls_on() || idle() {
+      if !controls_on() || idle() || !on("scrollTitles") {
          continue;
       }
       let (title, subtitle) = player_text(&track);
@@ -789,7 +801,7 @@ struct MusicControls;
    tags: Hook,
    grants: [discord_read, http],
    description: "Spotify or Jellyfin controls and lyrics above your account, like MusicControls",
-   version: "0.3.0",
+   version: "0.3.1",
    author: "verstummter",
    // 0.6.8, the first Sunbird whose panels draw cover art without crashing on Discord 2383+.
    min_sunbird: "2026.12.04.0009",
@@ -835,7 +847,7 @@ impl Plugin for MusicControls {
             }
          },
          "showSpotifyControls" | "showSpotifyLyrics" | "lyricsPosition" => rebuild(),
-         "showMusicNoteOnNoLyrics" | "lyricDelay" | "idleTimeout" => draw(),
+         "showMusicNoteOnNoLyrics" | "lyricDelay" | "idleTimeout" | "scrollTitles" => draw(),
          _ => {},
       }
    }

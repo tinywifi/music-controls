@@ -42,7 +42,7 @@ If both are installed, the WASM one is used.
 
 ## Settings
 
-Music source (Spotify or Jellyfin), Jellyfin server, API key and user, show music controls, show lyrics, lyrics position, music note when a song has no lyrics, lyric delay, previous restarts the song, hide when idle, and purge the lyrics cache.
+Music source (Spotify or Jellyfin), Jellyfin server, API key and user, show music controls, show lyrics, scroll long titles (turn it off if Discord lags while a title scrolls), lyrics position, music note when a song has no lyrics, lyric delay, previous restarts the song, hide when idle, and purge the lyrics cache.
 
 ## Permissions
 

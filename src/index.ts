@@ -71,6 +71,14 @@ const settings = phoenix.settings.define({
     default: false,
     onChange: () => rebuild(),
   },
+  scrollTitles: {
+    type: "switch",
+    title: "Scroll long titles",
+    description:
+      "Scroll a song title or artist that doesn't fit. Each step redraws Discord's window, so turn it off if Discord lags while one scrolls; long ones are cut short then.",
+    default: true,
+    onChange: () => draw(),
+  },
   lyricsPosition: {
     type: "select",
     title: "Position of the lyrics",
@@ -423,9 +431,11 @@ function overflows(text: string): boolean {
   return [...text].length > WRAP_CHARS;
 }
 
-// A WRAP_CHARS window onto `text` looping round, or `text` itself when it fits.
+// A WRAP_CHARS window onto `text` looping round, or `text` itself when it fits. With scrolling
+// off, `text` cut short.
 function marquee(text: string): string {
   if (!overflows(text)) return text;
+  if (!settings.scrollTitles) return [...text].slice(0, WRAP_CHARS - 1).join("") + "\u2026";
   const loop = [...text, ...MARQUEE_GAP];
   const offset = Math.max(0, (marqueeStep % (loop.length + MARQUEE_HOLD)) - MARQUEE_HOLD);
   return [...loop, ...loop].slice(offset, offset + WRAP_CHARS).join("");
@@ -625,7 +635,7 @@ async function scroll() {
     if (due < Date.now()) due = Date.now() + MARQUEE_MS;
     await phoenix.sleep(due - Date.now());
     const track = state?.item;
-    if (!player || !settings.showSpotifyControls || !track || idle()) continue;
+    if (!player || !settings.showSpotifyControls || !settings.scrollTitles || !track || idle()) continue;
     const { title, subtitle } = playerText(track);
     if (!overflows(title) && !overflows(subtitle)) continue;
     marqueeStep++;
