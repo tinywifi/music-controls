@@ -1,6 +1,7 @@
 // Music controls and synced lyrics above your account, for the source picked in the settings:
-// Spotify (through the account connected to Discord) or a Jellyfin server.
+// Spotify (through the account connected to Discord), Jellyfin or Cider.
 
+import { cider } from "./cider";
 import { jellyfin } from "./jellyfin";
 import { isObject, ProviderError, RateLimited, type Player, type Provider, type Repeat, type Track } from "./player";
 import { spotify } from "./spotify";
@@ -32,6 +33,7 @@ const settings = phoenix.settings.define({
     options: [
       { value: "spotify", label: "Spotify (connected to Discord)" },
       { value: "jellyfin", label: "Jellyfin" },
+      { value: "cider", label: "Cider" },
     ],
     default: "spotify",
     onChange: () => switchSource(),
@@ -56,6 +58,20 @@ const settings = phoenix.settings.define({
     description: "Follow only this user's music, best on a server you share",
     default: "",
     onChange: () => jellyfinChanged(),
+  },
+  ciderPort: {
+    type: "number",
+    title: "Cider port",
+    description: "The port set in Cider's Connectivity settings",
+    default: 10767,
+    onChange: () => ciderChanged(),
+  },
+  ciderApiToken: {
+    type: "secret",
+    title: "Cider API token",
+    description: "Made in Cider under Settings > Connectivity > API Tokens with Playback access",
+    default: "",
+    onChange: () => ciderChanged(),
   },
   showSpotifyControls: {
     type: "switch",
@@ -143,7 +159,13 @@ const jellyfinSource = jellyfin(() => ({
   user: settings.jellyfinUser,
 }));
 
+const ciderSource = cider(() => ({
+  port: settings.ciderPort,
+  apiToken: settings.ciderApiToken,
+}));
+
 function provider(): Provider {
+  if (settings.provider === "cider") return ciderSource;
   return settings.provider === "jellyfin" ? jellyfinSource : spotify;
 }
 
@@ -579,11 +601,15 @@ function switchSource(wait = 0) {
   draw();
 }
 
-// Text settings change with every key typed, so Jellyfin is asked once typing stops.
+// Source settings change with every key typed, so wait until typing stops.
 const TYPING_MS = 2_000;
 
 function jellyfinChanged() {
   if (settings.provider === "jellyfin") switchSource(TYPING_MS);
+}
+
+function ciderChanged() {
+  if (settings.provider === "cider") switchSource(TYPING_MS);
 }
 
 async function watch() {

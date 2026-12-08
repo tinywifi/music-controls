@@ -1,6 +1,7 @@
 //! Music controls and synced lyrics above your account, for the source picked in the settings:
-//! Spotify (through the account connected to Discord) or a Jellyfin server.
+//! Spotify (through the account connected to Discord), Jellyfin or Cider.
 
+mod cider;
 mod jellyfin;
 mod lyrics;
 mod player;
@@ -58,7 +59,7 @@ const POLL_MS: u64 = 5_000;
 const TICK_MS: u32 = 1_000;
 /// How long to wait before asking again when the source isn't set up or refuses.
 const BACKOFF_MS: u64 = 5 * 60_000;
-/// Text settings change with every key typed, so Jellyfin is asked once typing stops.
+/// Source settings change with every key typed, so wait until typing stops.
 const TYPING_MS: u64 = 2_000;
 /// How long a source takes to report the new state after it acts.
 const SETTLE_MS: u32 = 400;
@@ -125,6 +126,14 @@ fn setting(key: &str, kind: Kind) -> Spec {
          "Jellyfin user",
          Some("Follow only this user's music, best on a server you share"),
       ),
+      "ciderPort" => (
+         "Cider port",
+         Some("The port set in Cider's Connectivity settings"),
+      ),
+      "ciderApiToken" => (
+         "Cider API token",
+         Some("Made in Cider under Settings > Connectivity > API Tokens with Playback access"),
+      ),
       "showSpotifyControls" => (
          "Show music controls",
          Some("The player above your account (desktop only)"),
@@ -174,12 +183,15 @@ fn define_settings() {
          &[
             ("spotify", "Spotify (connected to Discord)"),
             ("jellyfin", "Jellyfin"),
+            ("cider", "Cider"),
          ],
          "spotify",
       ),
       setting("jellyfinServer", Kind::Text(String::new())),
       setting("jellyfinApiKey", Kind::Secret(String::new())),
       setting("jellyfinUser", Kind::Text(String::new())),
+      setting("ciderPort", Kind::Number(10767.0)),
+      setting("ciderApiToken", Kind::Secret(String::new())),
       switch("showSpotifyControls", true),
       switch("showSpotifyLyrics", false),
       switch("scrollTitles", true),
@@ -242,13 +254,14 @@ fn lyrics_on() -> bool {
 enum Source {
    Spotify,
    Jellyfin,
+   Cider,
 }
 
 fn source() -> Source {
-   if text("provider") == "jellyfin" {
-      Source::Jellyfin
-   } else {
-      Source::Spotify
+   match text("provider").as_str() {
+      "jellyfin" => Source::Jellyfin,
+      "cider" => Source::Cider,
+      _ => Source::Spotify,
    }
 }
 
@@ -260,11 +273,19 @@ fn jellyfin_config() -> jellyfin::Config {
    }
 }
 
+fn cider_config() -> cider::Config {
+   cider::Config {
+      port:      number("ciderPort"),
+      api_token: text("ciderApiToken"),
+   }
+}
+
 impl Source {
    const fn name(self) -> &'static str {
       match self {
          Self::Spotify => "Spotify",
          Self::Jellyfin => "Jellyfin",
+         Self::Cider => "Cider",
       }
    }
 
@@ -272,6 +293,7 @@ impl Source {
       match self {
          Self::Spotify => spotify::fetch_player().await,
          Self::Jellyfin => jellyfin::fetch_player(&jellyfin_config()).await,
+         Self::Cider => cider_config().fetch_player().await,
       }
    }
 
@@ -287,7 +309,6 @@ impl Source {
       });
       let restart = previous == Some(Previous::Restart)
          || (on("previousButtonRestartsTrack") && position() > 3000.0);
-      let config = jellyfin_config();
       match (self, hook) {
          (Self::Spotify, Hook::Toggle) if playing => spotify::pause().await,
          (Self::Spotify, Hook::Toggle) => spotify::play().await,
@@ -296,13 +317,20 @@ impl Source {
          (Self::Spotify, Hook::Previous) => spotify::previous().await,
          (Self::Spotify, Hook::Shuffle) => spotify::set_shuffle(!shuffle).await,
          (Self::Spotify, Hook::Repeat) => spotify::set_repeat(repeat.next()).await,
-         (Self::Jellyfin, Hook::Toggle) if playing => jellyfin::pause(&config).await,
-         (Self::Jellyfin, Hook::Toggle) => jellyfin::play(&config).await,
-         (Self::Jellyfin, Hook::Next) => jellyfin::next(&config).await,
-         (Self::Jellyfin, Hook::Previous) if restart => jellyfin::restart(&config).await,
-         (Self::Jellyfin, Hook::Previous) => jellyfin::previous(&config).await,
-         (Self::Jellyfin, Hook::Shuffle) => jellyfin::set_shuffle(&config, !shuffle).await,
-         (Self::Jellyfin, Hook::Repeat) => jellyfin::set_repeat(&config, repeat.next()).await,
+         (Self::Jellyfin, Hook::Toggle) if playing => jellyfin::pause(&jellyfin_config()).await,
+         (Self::Jellyfin, Hook::Toggle) => jellyfin::play(&jellyfin_config()).await,
+         (Self::Jellyfin, Hook::Next) => jellyfin::next(&jellyfin_config()).await,
+         (Self::Jellyfin, Hook::Previous) if restart => jellyfin::restart(&jellyfin_config()).await,
+         (Self::Jellyfin, Hook::Previous) => jellyfin::previous(&jellyfin_config()).await,
+         (Self::Jellyfin, Hook::Shuffle) => jellyfin::set_shuffle(&jellyfin_config(), !shuffle).await,
+         (Self::Jellyfin, Hook::Repeat) => jellyfin::set_repeat(&jellyfin_config(), repeat.next()).await,
+         (Self::Cider, Hook::Toggle) if playing => cider_config().pause().await,
+         (Self::Cider, Hook::Toggle) => cider_config().play().await,
+         (Self::Cider, Hook::Next) => cider_config().next().await,
+         (Self::Cider, Hook::Previous) if restart => cider_config().restart().await,
+         (Self::Cider, Hook::Previous) => cider_config().previous().await,
+         (Self::Cider, Hook::Shuffle) => cider_config().set_shuffle(!shuffle).await,
+         (Self::Cider, Hook::Repeat) => cider_config().set_repeat(repeat.next()).await,
          (_, Hook::Watch | Hook::Scroll | Hook::Lyrics) => Ok(()),
       }
    }
@@ -800,7 +828,7 @@ struct MusicControls;
 #[sunbird_sdk::plugin(
    tags: Hook,
    grants: [discord_read, http],
-   description: "Spotify or Jellyfin controls and lyrics above your account, like MusicControls",
+   description: "Spotify, Jellyfin or Cider controls and lyrics above your account, like MusicControls",
    version: "0.3.1",
    author: "verstummter",
    // 0.6.8, the first Sunbird whose panels draw cover art without crashing on Discord 2383+.
@@ -843,6 +871,11 @@ impl Plugin for MusicControls {
          "provider" => switch_source(0),
          "jellyfinServer" | "jellyfinApiKey" | "jellyfinUser" => {
             if matches!(source(), Source::Jellyfin) {
+               switch_source(TYPING_MS);
+            }
+         },
+         "ciderPort" | "ciderApiToken" => {
+            if matches!(source(), Source::Cider) {
                switch_source(TYPING_MS);
             }
          },

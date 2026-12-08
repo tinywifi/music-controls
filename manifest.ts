@@ -1,5 +1,5 @@
 export default {
-   description: "Spotify or Jellyfin controls and lyrics above your account, like MusicControls",
+   description: "Spotify, Jellyfin or Cider controls and lyrics above your account, like MusicControls",
    version: "0.2.2",
    author: "verstummter",
    permissions: ["discord", "http"],
