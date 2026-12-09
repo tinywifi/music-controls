@@ -482,6 +482,7 @@ async fn fetch_lyrics() {
 /// Asks the source what plays now. `Ok(false)` when a newer refresh started meanwhile and this
 /// one's answer was dropped.
 async fn refresh() -> Result<bool, Failure> {
+   let checked_at = now();
    let mine = STATE.with_borrow_mut(|state| {
       state.refreshes += 1;
       state.refreshes
@@ -491,9 +492,18 @@ async fn refresh() -> Result<bool, Failure> {
       return Ok(false);
    }
    let next = next?;
+   let cider_lyrics = cider_lyrics_on();
    STATE.with_borrow_mut(|state| {
-      if !cider_lyrics_on() || !repeated_position(state.player.as_ref(), next.as_ref()) {
+      if !cider_lyrics || !repeated_position(state.player.as_ref(), next.as_ref()) {
          state.fetched_at = now();
+      }
+      if cider_lyrics {
+         let poll = if next.as_ref().is_some_and(|player| player.is_playing) {
+            u64::from(CIDER_TICK_MS)
+         } else {
+            POLL_MS
+         };
+         state.next_check = checked_at + poll;
       }
       state.player = next;
       note_activity(state);
@@ -781,14 +791,11 @@ fn cider_lyrics_on() -> bool {
    lyrics_on() && matches!(source(), Source::Cider)
 }
 
-// The watcher polls Cider more often while lyrics are on so line changes follow its clock.
 async fn watch() {
    loop {
-      let cider_lyrics = cider_lyrics_on();
       if controls_on() || lyrics_on() {
          if now() >= STATE.with_borrow(|state| state.next_check) {
-            let poll = if cider_lyrics { u64::from(CIDER_TICK_MS) } else { POLL_MS };
-            STATE.with_borrow_mut(|state| state.next_check = now() + poll);
+            STATE.with_borrow_mut(|state| state.next_check = now() + POLL_MS);
             match refresh().await {
                Ok(true) => STATE.with_borrow_mut(|state| state.reported = None),
                Ok(false) => {},
@@ -804,12 +811,13 @@ async fn watch() {
             }
          } else if STATE.with_borrow(|state| {
             state.player.as_ref().is_some_and(|player| player.is_playing)
-               || state.idle_since.is_some()
+               || (!cider_lyrics_on() && state.idle_since.is_some())
          }) {
             draw();
          }
       }
-      sleep(if cider_lyrics { CIDER_TICK_MS } else { TICK_MS }).await;
+      let playing = STATE.with_borrow(|state| state.player.as_ref().is_some_and(|player| player.is_playing));
+      sleep(if playing && cider_lyrics_on() { CIDER_TICK_MS } else { TICK_MS }).await;
    }
 }
 
@@ -880,7 +888,7 @@ struct MusicControls;
    tags: Hook,
    grants: [discord_read, http],
    description: "Spotify, Jellyfin or Cider controls and lyrics above your account, like MusicControls",
-   version: "0.3.1",
+   version: "0.3.2",
    author: "verstummter",
    // 0.6.8, the first Sunbird whose panels draw cover art without crashing on Discord 2383+.
    min_sunbird: "2026.12.04.0009",

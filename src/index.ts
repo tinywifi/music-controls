@@ -213,6 +213,7 @@ let refreshes = 0;
 // Resolves to false when a newer refresh started meanwhile and this one's answer was dropped.
 async function refresh(): Promise<boolean> {
   const mine = ++refreshes;
+  const checkedAt = Date.now();
   let next: Player | null;
   try {
     next = await provider().fetchPlayer();
@@ -221,8 +222,10 @@ async function refresh(): Promise<boolean> {
     throw err;
   }
   if (mine !== refreshes) return false;
-  if (!ciderLyricsOn() || !repeatedPosition(state, next)) fetchedAt = Date.now();
+  const ciderLyrics = ciderLyricsOn();
+  if (!ciderLyrics || !repeatedPosition(state, next)) fetchedAt = Date.now();
   state = next;
+  if (ciderLyrics) nextCheck = checkedAt + (state?.is_playing ? CIDER_TICK_MS : POLL_MS);
   noteActivity();
   draw();
   // Lyrics draw when they arrive, so a slow lookup never holds up the controls.
@@ -643,10 +646,9 @@ async function watch() {
     return;
   }
   while (running) {
-    const ciderLyrics = ciderLyricsOn();
     if (settings.showSpotifyControls || settings.showSpotifyLyrics) {
       if (Date.now() >= nextCheck) {
-        nextCheck = Date.now() + (ciderLyrics ? CIDER_TICK_MS : POLL_MS);
+        nextCheck = Date.now() + POLL_MS;
         try {
           if (await refresh()) reported = undefined;
         } catch (err) {
@@ -666,11 +668,11 @@ async function watch() {
             }
           }
         }
-      } else if (state?.is_playing || idleSince !== null) {
+      } else if (state?.is_playing || (!ciderLyricsOn() && idleSince !== null)) {
         draw();
       }
     }
-    await phoenix.sleep(ciderLyrics ? CIDER_TICK_MS : TICK_MS);
+    await phoenix.sleep(state?.is_playing && ciderLyricsOn() ? CIDER_TICK_MS : TICK_MS);
   }
 }
 
