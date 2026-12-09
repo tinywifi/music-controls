@@ -4,7 +4,7 @@ A [Sunbird](https://github.com/sunbird-tools/sunbird) plugin that puts music con
 
 - the song, artists and album with its cover art (WASM build), a seek bar and the elapsed and total time
 - shuffle, previous, play/pause, next and repeat (shuffle and repeat light up when they're on, and only show up when the player can change them, so not in Spotify's DJ for example)
-- synced lyrics from Cider when available, otherwise from [LRCLIB](https://lrclib.net), above or below the player
+- synced lyrics, the current line over the next one, from Cider or [LRCLIB](https://lrclib.net), above or below the player
 - hides itself after you've been paused for a while (you pick how long)
 - follows your Discord theme
 
@@ -40,7 +40,7 @@ If both are installed, the WASM one is used.
 
 **Jellyfin:** pick Jellyfin as the music source in the plugin's settings, then fill in your server's address and an API key (Dashboard → API Keys on the server). The key can see everyone's sessions, so on a server you share, set your user name too and it'll only follow your music. It follows whichever of your players is playing music, and controls it if that player allows remote control.
 
-For **Cider (Apple Music)**, use a build with the [v2 playback API](https://taproom.cider.sh/docs/api/playback). In Cider, go to Settings → Connectivity → API Tokens → Create New and give the token Playback access. Add Lyrics access if you want to use Cider's synced lyrics before falling back to LRCLIB. Leave the token's Websites field blank. Pick Cider as the music source in the plugin, paste the token and set the port if you changed it from 10767. Keep Cider running on the same machine.
+**Cider (Apple Music):** it needs a Cider build with the [v2 playback API](https://taproom.cider.sh/docs/api/playback), running on the same computer. In Cider, go to Settings → Connectivity → API Tokens → Create New, give the token Playback access (and Lyrics access for Cider's own lyrics, otherwise they come from LRCLIB) and leave its Websites field blank. Then pick Cider as the music source in the plugin's settings, paste the token, and set the port if you changed it from 10767.
 
 ## Settings
 

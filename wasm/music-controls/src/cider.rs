@@ -66,7 +66,7 @@ impl Config {
       .map_err(|_| Failure::Unavailable(format!("Couldn't reach Cider on port {port}.")))?;
       if res.status == 401 || res.status == 403 {
          return Err(Failure::user(
-            "Cider refused the API token. Check that it has Playback access.",
+            "Cider didn't accept the API token. Check that it has Playback access.",
          ));
       }
       Ok(res)

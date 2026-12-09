@@ -191,7 +191,7 @@
         throw new Unavailable(`Couldn't reach Cider on port ${port}.`);
       }
       if (res.status === 401 || res.status === 403) {
-        throw new ProviderError("Cider refused the API token. Check that it has Playback access.");
+        throw new ProviderError("Cider didn't accept the API token. Check that it has Playback access.");
       }
       return res;
     }
